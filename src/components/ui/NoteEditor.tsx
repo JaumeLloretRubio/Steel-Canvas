@@ -9,6 +9,10 @@ import Prism from 'prismjs';
 import { NativeWebview } from './NativeWebview';
 import { requestFile, isPeerOnline, FileTransferStatus, revokeBlobUrl } from '../../lib/fileTransfer';
 import { SketchEditor } from '../sketch/SketchEditor';
+import { isMobile } from '../../lib/platform';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
+import { sanitizeSvg, sanitizeHtml } from '../../lib/sanitize';
+import { useShallow } from 'zustand/react/shallow';
 import 'prismjs/themes/prism-tomorrow.css';
 import 'prismjs/components/prism-typescript';
 import 'prismjs/components/prism-javascript';
@@ -25,9 +29,10 @@ import 'prismjs/components/prism-java';
 import 'prismjs/components/prism-css';
 import 'prismjs/components/prism-markup'; // HTML is included in markup
 
-// Lazy-load heavy deps only (xterm ~332KB, three.js ~600KB)
+// Lazy-load heavy deps only (xterm ~332KB, three.js ~600KB, BlockNote)
 const LazyTerminalNode = React.lazy(() => import('../nodes/TerminalNode').then(m => ({ default: m.TerminalNode })));
 const LazyModelViewer = React.lazy(() => import('./ModelViewer').then(m => ({ default: m.ModelViewer })));
+const LazyNotesEditor = React.lazy(() => import('../notes/NotesEditor').then(m => ({ default: m.NotesEditor })));
 
 /** Convert Uint8Array to base64 string safely (handles large files without stack overflow) */
 const uint8ToBase64 = (bytes: Uint8Array): string => {
@@ -41,7 +46,18 @@ const uint8ToBase64 = (bytes: Uint8Array): string => {
 };
 
 export const NoteEditor = () => {
-    const { activeNoteId, setActiveNoteId, nodes, edges, updateNode, theme } = useStore();
+    // Selector con useShallow — useStore() a pelo re-renderizaba en cada frame de pan/zoom
+    const { activeNoteId, setActiveNoteId, nodes, edges, updateNode, theme, docEpoch, swarmKey, weldConnected } = useStore(useShallow(state => ({
+        activeNoteId: state.activeNoteId,
+        setActiveNoteId: state.setActiveNoteId,
+        nodes: state.nodes,
+        edges: state.edges,
+        updateNode: state.updateNode,
+        theme: state.theme,
+        docEpoch: state.docEpoch,
+        swarmKey: state.swarmKey,
+        weldConnected: state.weldConnected
+    })));
     const activeNode = nodes.find(n => n.id === activeNoteId);
 
     const [content, setContent] = useState('');
@@ -57,12 +73,18 @@ export const NoteEditor = () => {
     const [typeValue, setTypeValue] = useState('');
     const typeInputRef = useRef<HTMLInputElement>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
+    // Escape handling stays in the existing per-branch handlers (BlockNote needs scoped Escape)
+    const dialogRef = useFocusTrap<HTMLDivElement>(!!activeNoteId && !!activeNode);
 
     // P2P Remote File Transfer state
     const [remoteStatus, setRemoteStatus] = useState<FileTransferStatus>({ state: 'idle' });
     const [remoteTempPath, setRemoteTempPath] = useState<string | null>(null);
     const localPeerId = useStore(state => state.localPeerId);
-    const isRemoteFile = !!(activeNode?.filePath && activeNode?.ownerId && activeNode.ownerId !== localPeerId && activeNode.type !== 'web');
+    // Solo es "remoto" si hay una sesión Weld activa. Sin Weld (p.ej. un .steel
+    // abierto con otro id local), el nodo se trata como fichero local: si la ruta
+    // existe se muestra, y si no, se avisa de que la ruta no es válida.
+    const isRemoteFile = !!(swarmKey && activeNode?.filePath && activeNode?.ownerId && activeNode.ownerId !== localPeerId && activeNode.type !== 'web');
+    const [fileMissing, setFileMissing] = useState(false);
 
     useEffect(() => {
         // Cleanup blob URLs from previous remote file when switching nodes
@@ -78,6 +100,7 @@ export const NoteEditor = () => {
             // Reset remote status
             setRemoteStatus({ state: 'idle' });
             setRemoteTempPath(null);
+            setFileMissing(false);
 
             const loadContent = async () => {
                 // Remote file — request via P2P
@@ -111,9 +134,19 @@ export const NoteEditor = () => {
                     return;
                 }
 
-                if (activeNode.filePath) {
+                if (activeNode.filePath && activeNode.type !== 'web') {
+                    // Verificar que la ruta existe en ESTE equipo (un .steel ajeno
+                    // referencia rutas de otra máquina)
+                    try {
+                        const onDisk: boolean = await invoke('file_exists', { path: activeNode.filePath });
+                        if (!onDisk) {
+                            setFileMissing(true);
+                            return;
+                        }
+                    } catch { /* comando no disponible — seguir con el flujo normal */ }
+
                     const normalizedType = activeNode.type.toLowerCase().replace(/^\./, '');
-                    const isMediaNode = /^(png|jpg|jpeg|gif|webp|ico|mp4|webm|ogg|mp3|wav|flac|aac|m4a|pdf|obj|stl|fbx|glb|gltf)$/i.test(normalizedType) || normalizedType === 'web';
+                    const isMediaNode = /^(png|jpg|jpeg|gif|webp|ico|mp4|webm|ogg|mp3|wav|flac|aac|m4a|pdf|obj|stl|fbx|glb|gltf)$/i.test(normalizedType);
                     if (isMediaNode) {
                         return;
                     }
@@ -151,27 +184,12 @@ export const NoteEditor = () => {
 
     if (!activeNoteId || !activeNode) return null;
 
-    // Sanitize SVG: remove script elements and on* event attributes
-    const sanitizeSvg = (svgStr: string): string => {
-        try {
-            const parser = new DOMParser();
-            const doc = parser.parseFromString(svgStr, 'image/svg+xml');
-            if (doc.querySelector('parsererror')) return svgStr;
-            doc.querySelectorAll('script').forEach(el => el.remove());
-            const removeEventAttrs = (node: Element) => {
-                Array.from(node.attributes)
-                    .filter(a => a.name.startsWith('on'))
-                    .forEach(a => node.removeAttributeNode(a));
-                Array.from(node.children).forEach(removeEventAttrs);
-            };
-            if (doc.documentElement) removeEventAttrs(doc.documentElement);
-            return doc.documentElement?.outerHTML || svgStr;
-        } catch {
-            return svgStr;
-        }
-    };
-
     const handleSave = async (closeAfterSave = false) => {
+        // Block-based nodes autosave through Yjs; summary is derived from the doc
+        if (usesBlockEditor) {
+            if (closeAfterSave) setActiveNoteId(null);
+            return;
+        }
         if (activeNode.filePath) {
             try {
                 await invoke('save_file', { path: activeNode.filePath, content });
@@ -215,6 +233,12 @@ export const NoteEditor = () => {
     const isSketch = activeNode.type === 'sketch';
     const isMd = normalizedType === 'md';
 
+    // Generic nodes (text/note/default — no linked file) use the collaborative
+    // block editor: mixed text/media/code/references, live-synced via Yjs.
+    const usesBlockEditor = !activeNode.filePath && !activeNode.isReadonly && !isRemoteFile
+        && !isCode && !isSvg && !isImage && !isVideo && !isAudio && !isPdf && !is3D
+        && !isWeb && !isTerminal && !isSketch && !isMd;
+
     const languageMap: Record<string, string> = {
         'ts': 'typescript',
         'js': 'javascript',
@@ -252,10 +276,13 @@ export const NoteEditor = () => {
     */
     const ContextSidebar = ({ direction, relatedNodes }: { direction: 'left' | 'right', relatedNodes: typeof nodes }) => {
         const [scrollY, setScrollY] = useState(0);
+        // Móvil: 1er tap despliega la card por encima del modal, 2º tap navega
+        const [expandedId, setExpandedId] = useState<string | null>(null);
 
         // Reset scroll when active note changes
         useEffect(() => {
             setScrollY(0);
+            setExpandedId(null);
         }, [activeNoteId]);
 
         if (relatedNodes.length === 0) return null;
@@ -263,7 +290,11 @@ export const NoteEditor = () => {
         const isLeft = direction === 'left';
         const positionClass = isLeft ? 'left-0' : 'right-0';
         const itemHoverTranslate = isLeft ? 'hover:translate-x-0' : 'hover:translate-x-0';
-        const itemBaseTranslate = isLeft ? '-translate-x-[calc(100%-24px)]' : 'translate-x-[calc(100%-24px)]';
+        // En móvil no hay hover: las cards asoman más (40px) y el tap navega directamente.
+        // Clases literales — Tailwind no compila clases interpoladas en runtime.
+        const itemBaseTranslate = isLeft
+            ? (isMobile() ? '-translate-x-[calc(100%-40px)]' : '-translate-x-[calc(100%-24px)]')
+            : (isMobile() ? 'translate-x-[calc(100%-40px)]' : 'translate-x-[calc(100%-24px)]');
         const roundedClass = isLeft ? 'rounded-r-xl border-l-0' : 'rounded-l-xl border-r-0';
 
         // Ensure the padding side matches the direction so the invisible expander works
@@ -280,7 +311,7 @@ export const NoteEditor = () => {
 
         return (
             <div
-                className={`absolute top-0 bottom-0 ${positionClass} w-[240px] pointer-events-none flex flex-col justify-center overflow-hidden z-[150]`}
+                className={`absolute top-0 bottom-0 ${positionClass} w-[240px] pointer-events-none flex flex-col justify-center overflow-hidden ${expandedId ? 'z-[250]' : 'z-[150]'}`}
                 onWheel={handleWheel}
             >
                 <div
@@ -292,14 +323,18 @@ export const NoteEditor = () => {
                             key={node.id}
                             onClick={(e) => {
                                 e.stopPropagation();
+                                if (isMobile() && expandedId !== node.id) {
+                                    setExpandedId(node.id);
+                                    return;
+                                }
                                 setActiveNoteId(node.id);
                             }}
                             className={`
-                                group w-full h-[72px] cursor-pointer 
+                                group w-full h-[72px] cursor-pointer
                                 ${theme === 'dark' ? 'bg-[#1a1a1a] border-neutral-700 hover:bg-[#252525]' : 'bg-white border-neutral-200 hover:bg-neutral-50'}
-                                border shadow-lg ${roundedClass} 
+                                border shadow-lg ${roundedClass}
                                 transition-all duration-300 ease-in-out
-                                ${itemBaseTranslate} ${itemHoverTranslate}
+                                ${expandedId === node.id ? 'translate-x-0' : itemBaseTranslate} ${itemHoverTranslate}
                                 flex flex-col justify-center px-4 relative
                             `}
                         >
@@ -331,14 +366,21 @@ export const NoteEditor = () => {
     };
 
     return (
-        <div className="absolute inset-0 z-[200] flex items-center justify-center bg-black/40 backdrop-blur-md animate-in fade-in duration-300">
+        <div
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label={activeNode.name || 'Note editor'}
+            tabIndex={-1}
+            className="absolute inset-0 z-[200] flex items-center justify-center bg-black/40 backdrop-blur-md animate-in fade-in duration-300 outline-none"
+        >
             <ContextSidebar direction="left" relatedNodes={incomingNodes} />
             <ContextSidebar direction="right" relatedNodes={outgoingNodes} />
 
-            <div className={`${theme === 'dark' ? 'bg-[#1a1a1a] shadow-[0_0_50px_rgba(0,0,0,0.5)] border border-neutral-800' : 'bg-white shadow-2xl'} w-[calc(100vw-540px)] min-w-[400px] h-full max-h-[85vh] rounded-2xl flex flex-col animate-in zoom-in-95 duration-300 overflow-hidden z-[200] mx-auto`}>
-                {/* Header */}
-                <div className={`h-14 flex items-center justify-between px-6 select-none ${theme === 'dark' ? 'bg-[#1a1a1a] border-b border-neutral-800' : 'bg-white border-b border-neutral-100'}`}>
-                    <div className={`font-medium flex items-baseline gap-2 text-lg ${theme === 'dark' ? 'text-neutral-200' : 'text-neutral-800'}`}>
+            <div className={`${theme === 'dark' ? 'bg-[#1a1a1a] shadow-[0_0_50px_rgba(0,0,0,0.5)] border border-neutral-800' : 'bg-white shadow-2xl'} ${isMobile() ? 'w-[calc(100vw-88px)] min-w-0' : 'w-[calc(100vw-540px)] min-w-[400px]'} h-full max-h-[85vh] rounded-2xl flex flex-col animate-in zoom-in-95 duration-300 overflow-hidden z-[200] mx-auto`}>
+                {/* Header — compacto en móvil para que la botonera no se corte */}
+                <div className={`h-14 flex items-center justify-between gap-2 select-none ${isMobile() ? 'px-3' : 'px-6'} ${theme === 'dark' ? 'bg-[#1a1a1a] border-b border-neutral-800' : 'bg-white border-b border-neutral-100'}`}>
+                    <div className={`font-medium flex items-baseline gap-2 min-w-0 flex-1 ${isMobile() ? 'text-base' : 'text-lg'} ${theme === 'dark' ? 'text-neutral-200' : 'text-neutral-800'}`}>
                         {isRenamingNode ? (
                             <input
                                 ref={renameNodeInputRef}
@@ -365,7 +407,7 @@ export const NoteEditor = () => {
                             />
                         ) : (
                             <span
-                                className="cursor-pointer hover:opacity-70 transition-opacity"
+                                className="cursor-pointer hover:opacity-70 transition-opacity truncate"
                                 title="Click to rename"
                                 onClick={e => {
                                     e.stopPropagation();
@@ -426,8 +468,8 @@ export const NoteEditor = () => {
                             <Lock className={`w-3.5 h-3.5 ml-1 ${theme === 'dark' ? 'text-neutral-500' : 'text-neutral-400'}`} />
                         )}
                     </div>
-                    <div className="flex gap-1">
-                        {activeNode.filePath && (
+                    <div className="flex gap-1 shrink-0">
+                        {activeNode.filePath && !isMobile() && (
                             <button
                                 onClick={async () => {
                                     try {
@@ -610,7 +652,8 @@ export const NoteEditor = () => {
                                                 <div className="flex-1 flex items-center justify-center p-4 overflow-auto">
                                                     <div
                                                         className="max-w-full max-h-full"
-                                                        dangerouslySetInnerHTML={{ __html: content }}
+                                                        // El SVG viene de un peer remoto — sanitizar siempre
+                                                        dangerouslySetInnerHTML={{ __html: sanitizeSvg(content) }}
                                                     />
                                                 </div>
                                             ) : isRemoteImage && mediaSrc ? (
@@ -646,6 +689,47 @@ export const NoteEditor = () => {
                     ) : isLoading ? (
                         <div className={`absolute inset-0 flex items-center justify-center ${theme === 'dark' ? 'text-neutral-500' : 'text-neutral-400'}`}>
                             Loading content...
+                        </div>
+                    ) : fileMissing ? (
+                        <div className={`w-full h-full flex flex-col items-center justify-center gap-3 px-8 text-center ${theme === 'dark' ? 'bg-[#0f0f0f]' : 'bg-neutral-50'}`}>
+                            <WifiOff className={`w-8 h-8 ${theme === 'dark' ? 'text-neutral-600' : 'text-neutral-400'}`} />
+                            <span className={`text-sm font-bold ${theme === 'dark' ? 'text-neutral-300' : 'text-neutral-700'}`}>
+                                File not found on this device
+                            </span>
+                            <code className={`text-xs px-3 py-1.5 rounded border max-w-full break-all ${theme === 'dark' ? 'text-neutral-400 bg-neutral-900 border-neutral-800' : 'text-neutral-600 bg-white border-neutral-200'}`}>
+                                {activeNode.filePath}
+                            </code>
+                            <span className={`text-xs max-w-md ${theme === 'dark' ? 'text-neutral-500' : 'text-neutral-500'}`}>
+                                {activeNode.ownerId && activeNode.ownerId !== localPeerId
+                                    ? 'This node links to a file from another device. Join its Weld room (/weld join) to request the file, or relink it to a local path.'
+                                    : 'The linked path no longer exists. The file may have been moved, renamed or deleted.'}
+                            </span>
+                        </div>
+                    ) : isTerminal && isMobile() ? (
+                        <div className={`w-full h-full flex flex-col items-center justify-center gap-2 ${theme === 'dark' ? 'bg-[#0f0f0f] text-neutral-500' : 'bg-neutral-50 text-neutral-400'}`}>
+                            <span className="text-xs tracking-widest border border-neutral-700 px-3 py-2">DESKTOP-ONLY NODE</span>
+                            <span className="text-xs">Terminals require a native PTY</span>
+                        </div>
+                    ) : isWeb && isMobile() && activeNode.filePath ? (
+                        // Overlay WebView nativa (plugin weboverlay) — inmune a X-Frame-Options,
+                        // igual que los child webviews de desktop
+                        <div className="w-full h-full flex flex-col">
+                            <div className={`flex items-center gap-2 px-3 h-10 shrink-0 border-b ${theme === 'dark' ? 'border-neutral-800 bg-[#0f0f0f]' : 'border-neutral-200 bg-neutral-50'}`}>
+                                <span className={`flex-1 min-w-0 truncate text-xs ${theme === 'dark' ? 'text-neutral-500' : 'text-neutral-400'}`}>{activeNode.filePath}</span>
+                                <button
+                                    onClick={async (e) => {
+                                        e.stopPropagation();
+                                        const { openUrl } = await import('@tauri-apps/plugin-opener');
+                                        await openUrl(activeNode.filePath!);
+                                    }}
+                                    className={`shrink-0 text-[10px] uppercase tracking-widest border px-2 py-1 transition-colors ${theme === 'dark' ? 'border-neutral-700 text-neutral-400 active:bg-neutral-800' : 'border-neutral-300 text-neutral-500 active:bg-neutral-100'}`}
+                                >
+                                    Open in browser
+                                </button>
+                            </div>
+                            <div className="flex-1 relative bg-white">
+                                <NativeWebview id={activeNode.id} url={activeNode.filePath} />
+                            </div>
                         </div>
                     ) : isWeb && activeNode.filePath ? (
                         <div className="w-full h-full bg-white relative">
@@ -768,8 +852,19 @@ export const NoteEditor = () => {
                             <div
                                 className={`min-h-full p-6 overflow-auto md-preview ${theme === 'dark' ? 'text-neutral-300' : 'text-neutral-800'}`}
                                 style={{ width: `${(1 - mdSplitRatio) * 100}%` }}
-                                dangerouslySetInnerHTML={{ __html: marked.parse(content, { async: false }) as string }}
+                                // marked no sanitiza HTML embebido en el markdown — DOMPurify sí
+                                dangerouslySetInnerHTML={{ __html: sanitizeHtml(marked.parse(content, { async: false }) as string) }}
                             />
+                        </div>
+                    ) : usesBlockEditor ? (
+                        // pl ancho: el side menu de BlockNote (+ y tirador) flota a la izquierda del bloque
+                        <div className={`w-full min-h-full py-6 ${isMobile() ? 'pl-10 pr-2' : 'pl-14 pr-8'}`} onKeyDown={(e) => { if (e.key === 'Escape') setActiveNoteId(null); }}>
+                            <Suspense fallback={<div className={`w-full h-full flex items-center justify-center text-sm ${theme === 'dark' ? 'text-neutral-500' : 'text-neutral-400'}`}>Loading editor...</div>}>
+                                <LazyNotesEditor
+                                    key={`${activeNode.id}-${docEpoch}-${swarmKey ?? 'local'}-${weldConnected}`}
+                                    nodeId={activeNode.id}
+                                />
+                            </Suspense>
                         </div>
                     ) : (
                         <textarea

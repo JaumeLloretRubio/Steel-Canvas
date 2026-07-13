@@ -65,6 +65,18 @@ export interface TagWheelState {
 }
 
 interface UIState {
+    // App routing: launch into the canvas library menu, switch to canvas on open
+    view: 'browser' | 'canvas';
+    setView: (view: 'browser' | 'canvas') => void;
+    // Canvas display mode: classic graph or Notes-style block pages — persisted per .steel file
+    canvasViewMode: 'graph' | 'notes';
+    setCanvasViewMode: (mode: 'graph' | 'notes') => void;
+    // Page open in the Notes view (independent of canvas selection)
+    notesPageId: string | null;
+    setNotesPageId: (id: string | null) => void;
+    // Bumped when the Yjs doc is replaced (file load) so mounted BlockNote editors remount
+    docEpoch: number;
+    bumpDocEpoch: () => void;
     localPeerId: string;
     contextMenu: ContextMenuState | null;
     setContextMenu: (menu: ContextMenuState | null) => void;
@@ -107,10 +119,18 @@ interface UIState {
     setActiveTagFilter: (tag: string | null) => void;
     gridSnap: boolean;
     setGridSnap: (enabled: boolean) => void;
+    // MCP server exposure — persisted per .steel file (not localStorage)
+    mcpAutoStart: boolean;
+    setMcpAutoStart: (enabled: boolean) => void;
+    mcpToken: string | null;
+    setMcpToken: (token: string | null) => void;
     syncFromYjs?: (nodes: any[], edges: any[], folders: any[]) => void;
 }
 
 export type StoreState = GraphState & CliSliceState & UIState;
+
+// Temporizador del toast actual — sin cancelarlo, un toast anterior borraba al siguiente
+let _toastTimer: ReturnType<typeof setTimeout> | null = null;
 
 export const useStore = create<StoreState>((set) => ({
     // Graph Slice
@@ -251,15 +271,25 @@ export const useStore = create<StoreState>((set) => ({
     setHistoryIndex: (index) => set({ historyIndex: index }),
     setCurrentInput: (input) => set({ currentInput: input }),
     showError: (error) => {
+        if (_toastTimer) clearTimeout(_toastTimer);
         set({ cliToast: { message: error, type: 'error' } });
-        setTimeout(() => set({ cliToast: null }), 3000);
+        _toastTimer = setTimeout(() => { _toastTimer = null; set({ cliToast: null }); }, 3000);
     },
     showSuccess: (message) => {
+        if (_toastTimer) clearTimeout(_toastTimer);
         set({ cliToast: { message, type: 'success' } });
-        setTimeout(() => set({ cliToast: null }), 2000);
+        _toastTimer = setTimeout(() => { _toastTimer = null; set({ cliToast: null }); }, 2000);
     },
 
     // UI State Slice
+    view: 'browser',
+    setView: (view) => set({ view }),
+    canvasViewMode: 'graph',
+    setCanvasViewMode: (mode) => set({ canvasViewMode: mode }),
+    notesPageId: null,
+    setNotesPageId: (id) => set({ notesPageId: id }),
+    docEpoch: 0,
+    bumpDocEpoch: () => set((state) => ({ docEpoch: state.docEpoch + 1 })),
     localPeerId: localStorage.getItem('steel_peer_id') || (() => { const id = crypto.randomUUID(); localStorage.setItem('steel_peer_id', id); return id; })(),
     contextMenu: null,
     setContextMenu: (menu) => set({ contextMenu: menu }),
@@ -330,6 +360,10 @@ export const useStore = create<StoreState>((set) => ({
         localStorage.setItem('steel_grid_snap', String(enabled));
         set({ gridSnap: enabled });
     },
+    mcpAutoStart: false,
+    setMcpAutoStart: (enabled) => set({ mcpAutoStart: enabled }),
+    mcpToken: null,
+    setMcpToken: (token) => set({ mcpToken: token }),
     syncFromYjs: (nodes, edges, folders) => set({ nodes, edges, folders })
 }));
 

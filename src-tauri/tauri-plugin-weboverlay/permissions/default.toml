@@ -1,0 +1,3 @@
+[default]
+description = "Allows creating, moving, navigating and destroying native WebView overlays for web nodes."
+permissions = ["allow-create", "allow-resize", "allow-destroy", "allow-navigate"]

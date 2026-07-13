@@ -1,5 +1,76 @@
 @import "tailwindcss";
 
+/* BlockNote shadcn renderiza sus toolbars/menus con clases semánticas de shadcn
+   (bg-popover, text-foreground, border-input…). Tailwind solo genera utilidades
+   que ve en el código fuente — sin escanear el paquete, el toolbar sale
+   transparente. */
+@source "../node_modules/@blocknote/shadcn/dist";
+
+@theme inline {
+    --color-background: var(--shadcn-background);
+    --color-foreground: var(--shadcn-foreground);
+    --color-popover: var(--shadcn-popover);
+    --color-popover-foreground: var(--shadcn-popover-foreground);
+    --color-card: var(--shadcn-card);
+    --color-card-foreground: var(--shadcn-card-foreground);
+    --color-muted: var(--shadcn-muted);
+    --color-muted-foreground: var(--shadcn-muted-foreground);
+    --color-accent: var(--shadcn-accent);
+    --color-accent-foreground: var(--shadcn-accent-foreground);
+    --color-primary: var(--shadcn-primary);
+    --color-primary-foreground: var(--shadcn-primary-foreground);
+    --color-secondary: var(--shadcn-secondary);
+    --color-secondary-foreground: var(--shadcn-secondary-foreground);
+    --color-destructive: var(--shadcn-destructive);
+    --color-border: var(--shadcn-border);
+    --color-input: var(--shadcn-input);
+    --color-ring: var(--shadcn-ring);
+}
+
+/* Tokens shadcn — oscuro por defecto (Steel es dark-first) */
+:root {
+    --shadcn-background: #171717;
+    --shadcn-foreground: #e5e5e5;
+    --shadcn-popover: #1a1a1a;
+    --shadcn-popover-foreground: #e5e5e5;
+    --shadcn-card: #1a1a1a;
+    --shadcn-card-foreground: #e5e5e5;
+    --shadcn-muted: #262626;
+    --shadcn-muted-foreground: #a3a3a3;
+    --shadcn-accent: #262626;
+    --shadcn-accent-foreground: #fafafa;
+    --shadcn-primary: #e5e5e5;
+    --shadcn-primary-foreground: #171717;
+    --shadcn-secondary: #262626;
+    --shadcn-secondary-foreground: #fafafa;
+    --shadcn-destructive: #ef4444;
+    --shadcn-border: #404040;
+    --shadcn-input: #404040;
+    --shadcn-ring: #525252;
+}
+
+/* BlockNote marca el contenedor con data-color-scheme según su prop theme */
+[data-color-scheme="light"] {
+    --shadcn-background: #ffffff;
+    --shadcn-foreground: #171717;
+    --shadcn-popover: #ffffff;
+    --shadcn-popover-foreground: #171717;
+    --shadcn-card: #ffffff;
+    --shadcn-card-foreground: #171717;
+    --shadcn-muted: #f5f5f5;
+    --shadcn-muted-foreground: #737373;
+    --shadcn-accent: #f5f5f5;
+    --shadcn-accent-foreground: #171717;
+    --shadcn-primary: #171717;
+    --shadcn-primary-foreground: #fafafa;
+    --shadcn-secondary: #f5f5f5;
+    --shadcn-secondary-foreground: #171717;
+    --shadcn-destructive: #dc2626;
+    --shadcn-border: #e5e5e5;
+    --shadcn-input: #e5e5e5;
+    --shadcn-ring: #a3a3a3;
+}
+
 /* Custom Scrollbars — Dark Theme (default) */
 ::-webkit-scrollbar {
   width: 8px;

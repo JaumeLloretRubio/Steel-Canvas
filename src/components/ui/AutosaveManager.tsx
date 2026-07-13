@@ -48,7 +48,7 @@ export const AutosaveManager = () => {
     if (!showIndicator) return null;
 
     return (
-        <div className={`absolute bottom-4 right-4 z-50 flex items-center gap-2 px-3 py-1.5 rounded-full shadow-lg border text-xs font-medium animate-in fade-in zoom-in slide-in-from-bottom-4 duration-300 ${theme === 'dark' ? 'bg-neutral-800 text-neutral-300 border-neutral-700' : 'bg-white text-neutral-600 border-neutral-200'}`}>
+        <div role="status" aria-live="polite" className={`absolute bottom-4 right-4 z-50 flex items-center gap-2 px-3 py-1.5 rounded-full shadow-lg border text-xs font-medium animate-in fade-in zoom-in slide-in-from-bottom-4 duration-300 ${theme === 'dark' ? 'bg-neutral-800 text-neutral-300 border-neutral-700' : 'bg-white text-neutral-600 border-neutral-200'}`}>
             <Check className="w-3.5 h-3.5 text-green-500" /> Autosaved
         </div>
     );

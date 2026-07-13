@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useStore } from '../../store/useStore';
 import { useShallow } from 'zustand/react/shallow';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { Plus, Search, PenTool } from 'lucide-react';
 
 export const TagWheel = () => {
@@ -23,6 +24,7 @@ export const TagWheel = () => {
     const [isAddingNew, setIsAddingNew] = useState(false);
     const [newTagInput, setNewTagInput] = useState('');
     const inputRef = useRef<HTMLInputElement>(null);
+    const wheelRef = useFocusTrap<HTMLDivElement>(!!tagWheel, () => setTagWheel(null));
 
     // Close on click outside
     useEffect(() => {
@@ -253,7 +255,11 @@ export const TagWheel = () => {
 
     return (
         <div
-            className="absolute z-[200] tag-wheel-container animate-in zoom-in-95 duration-200"
+            ref={wheelRef}
+            role="menu"
+            aria-label="Tag wheel"
+            tabIndex={-1}
+            className="absolute z-[200] tag-wheel-container animate-in zoom-in-95 duration-200 outline-none"
             style={style}
         >
             <svg width="200" height="200" className="drop-shadow-2xl">
@@ -283,12 +289,22 @@ export const TagWheel = () => {
                     return (
                         <g
                             key={i}
-                            className={`cursor-pointer transition-all ${hoverClass} group`}
+                            tabIndex={0}
+                            role="menuitem"
+                            aria-label={isNoTag ? 'Remove all tags' : `Toggle tag ${w.label}`}
+                            className={`cursor-pointer transition-all ${hoverClass} group focus:outline-none`}
                             onClick={(e) => { e.stopPropagation(); handleSelectTag(w.value); }}
+                            onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    handleSelectTag(w.value);
+                                }
+                            }}
                         >
                             <path
                                 d={getWedgePath(i)}
-                                className={`${fillClass} ${strokeClass} stroke-2 transition-colors`}
+                                className={`${fillClass} ${strokeClass} stroke-2 transition-colors group-focus:stroke-blue-400`}
                             />
                             <text
                                 x={pos.x}
@@ -335,6 +351,7 @@ export const TagWheel = () => {
                                 onClick={(e) => { e.stopPropagation(); setIsAddingNew(true); }}
                                 className={`p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition-colors ${isDark ? 'text-neutral-300' : 'text-neutral-600'}`}
                                 title="Add New Tag"
+                                aria-label="Add new tag"
                             >
                                 <Plus className="w-4 h-4" />
                             </button>
@@ -370,6 +387,7 @@ export const TagWheel = () => {
                                     }}
                                     className={`p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition-colors ${isDark ? 'text-purple-400' : 'text-purple-600'}`}
                                     title="Create Sketch Node"
+                                    aria-label="Create sketch node"
                                 >
                                     <PenTool className="w-4 h-4" />
                                 </button>
@@ -383,6 +401,7 @@ export const TagWheel = () => {
                             }}
                             className={`p-1.5 rounded-full hover:bg-black/10 dark:hover:bg-white/10 transition-colors ${isDark ? 'text-neutral-300' : 'text-neutral-600'}`}
                             title="Search All Tags"
+                            aria-label="Search all tags"
                         >
                             <Search className="w-4 h-4" />
                         </button>

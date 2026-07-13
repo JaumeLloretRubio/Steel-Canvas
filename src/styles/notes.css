@@ -1,0 +1,50 @@
+/* Steel theme integration for the BlockNote editor (Notes view) */
+
+/* Blend the editor into the page background (Steel dark: #0f0f0f) */
+.notes-editor .bn-editor {
+    background: transparent;
+    padding-inline: 0;
+}
+
+/* Slightly tighter default spacing, closer to Notes */
+.notes-editor .bn-block-outer {
+    line-height: 1.6;
+}
+
+/* Collaboration cursor label — match Steel's compact mono aesthetic */
+.notes-editor .collaboration-cursor__label {
+    font-family: ui-monospace, monospace;
+    font-size: 10px;
+    border-radius: 4px;
+    padding: 1px 4px;
+}
+
+/* Side/drag-handle menus must float above the NoteEditor modal (z-200) and its
+   expanded sidebar cards (z-250), but below TagSearchModal (z-300) */
+.bn-ui-container {
+    z-index: 260;
+}
+
+/* Pointer-driven block drag (SteelSideMenu): no scroll while dragging on touch */
+.bn-side-menu button {
+    touch-action: none;
+}
+
+/* Drop position indicator while dragging a block with the side handle */
+.steel-block-drop-indicator {
+    position: fixed;
+    height: 3px;
+    border-radius: 2px;
+    background: #3b82f6;
+    pointer-events: none;
+    z-index: 320;
+}
+
+/* Fallback explícito: el toolbar flotante nunca debe quedar transparente
+   aunque falte alguna utilidad shadcn */
+.bn-ui-container .bn-toolbar {
+    background: var(--shadcn-popover, #1a1a1a);
+    border: 1px solid var(--shadcn-border, #404040);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}

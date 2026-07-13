@@ -1,15 +1,19 @@
 import { useState, useEffect, useRef } from 'react';
 import { useStore } from '../../store/useStore';
 import { useShallow } from 'zustand/react/shallow';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { Search, X, Tag as TagIcon } from 'lucide-react';
 
 export const TagSearchModal = () => {
-    const { nodes, tagWheel, setTagWheel, updateNode, addNode, addEdge, addRecentTag, allTags, addGlobalTag, theme } = useStore(useShallow(state => ({
+    const { nodes, folders, tagWheel, setTagWheel, updateNode, updateFolder, addNode, addFolder, addEdge, addRecentTag, allTags, addGlobalTag, theme } = useStore(useShallow(state => ({
         nodes: state.nodes,
+        folders: state.folders,
         tagWheel: state.tagWheel,
         setTagWheel: state.setTagWheel,
         updateNode: state.updateNode,
+        updateFolder: state.updateFolder,
         addNode: state.addNode,
+        addFolder: state.addFolder,
         addEdge: state.addEdge,
         addRecentTag: state.addRecentTag,
         allTags: state.allTags,
@@ -20,6 +24,7 @@ export const TagSearchModal = () => {
     const [isOpen, setIsOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const inputRef = useRef<HTMLInputElement>(null);
+    const dialogRef = useFocusTrap<HTMLDivElement>(isOpen && !!tagWheel);
 
     // Expose a global event to open this from the TagWheel
     useEffect(() => {
@@ -49,11 +54,23 @@ export const TagSearchModal = () => {
     const filteredTags = allTags.filter(t => t.toLowerCase().includes(searchQuery.toLowerCase()));
 
     const targetNode = tagWheel.targetNodeId ? nodes.find(n => n.id === tagWheel.targetNodeId) : null;
-    const currentTags = targetNode?.tags || [];
+    const targetFolder = tagWheel.targetFolderId ? folders.find(f => f.id === tagWheel.targetFolderId) : null;
+    const currentTags = targetNode?.tags || targetFolder?.tags || [];
+
+    // tagWheel.x/y son coordenadas de PANTALLA — convertir a mundo para crear elementos
+    const screenToWorld = () => {
+        const canvasEl = document.getElementById('canvas-background');
+        const rect = canvasEl?.getBoundingClientRect() || { left: 0, top: 0 };
+        const t = useStore.getState().transform;
+        return {
+            x: (tagWheel.x - rect.left - t.x) / t.scale,
+            y: (tagWheel.y - rect.top - t.y) / t.scale
+        };
+    };
 
     const handleSelectTag = (tag: string) => {
-        if (tagWheel.targetNodeId) {
-            // Toggle on existing node
+        if (tagWheel.targetNodeId || tagWheel.targetFolderId) {
+            // Toggle on existing node or folder
             let newTags = [...currentTags];
             if (newTags.includes(tag)) {
                 newTags = newTags.filter(t => t !== tag);
@@ -62,25 +79,53 @@ export const TagSearchModal = () => {
                 addRecentTag(tag);
                 addGlobalTag(tag);
             }
-            updateNode(tagWheel.targetNodeId, { tags: newTags });
-            // Do NOT close Modal on simple select/deselect on existing node to allow multiple actions
+            if (tagWheel.targetNodeId) updateNode(tagWheel.targetNodeId, { tags: newTags });
+            if (tagWheel.targetFolderId) updateFolder(tagWheel.targetFolderId, { tags: newTags });
+            // Do NOT close Modal on simple select/deselect to allow multiple actions
+        } else if (tagWheel.sourceFolderIdForNew) {
+            // Spawn new folder with the tag and link it (paridad con TagWheel)
+            const world = screenToWorld();
+            const newFolderId = crypto.randomUUID();
+            addFolder({
+                id: newFolderId,
+                x: world.x - 150,
+                y: world.y - 100,
+                w: 300,
+                h: 200,
+                name: 'New Folder',
+                tags: [tag]
+            });
+            addEdge({
+                id: crypto.randomUUID(),
+                source: tagWheel.sourceFolderIdForNew,
+                target: newFolderId,
+                type: 'folder-link'
+            });
+            addRecentTag(tag);
+            addGlobalTag(tag);
+            setIsOpen(false);
+            setTagWheel(null);
         } else if (tagWheel.sourceNodeIdForNew) {
             // Spawn new node and link it
+            const world = screenToWorld();
             const newNodeId = crypto.randomUUID();
             addNode({
                 id: newNodeId,
-                x: tagWheel.x,
-                y: tagWheel.y,
+                x: world.x,
+                y: world.y,
                 name: "New Node",
                 type: 'text',
                 summary: '',
                 tags: [tag]
             });
-            addEdge({
-                id: crypto.randomUUID(),
-                source: tagWheel.sourceNodeIdForNew,
-                target: newNodeId
-            });
+            // KEYBOARD_SPAWN es un sentinel, no un nodo — no crear edge colgante
+            if (tagWheel.sourceNodeIdForNew !== 'KEYBOARD_SPAWN') {
+                addEdge({
+                    id: crypto.randomUUID(),
+                    source: tagWheel.sourceNodeIdForNew,
+                    target: newNodeId
+                });
+            }
             addRecentTag(tag);
             addGlobalTag(tag);
             setIsOpen(false);
@@ -93,7 +138,12 @@ export const TagSearchModal = () => {
     return (
         <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/40 backdrop-blur-sm animate-in fade-in duration-200" onClick={() => { setIsOpen(false); setTagWheel(null); }}>
             <div
-                className={`w-[400px] max-h-[60vh] flex flex-col rounded-xl shadow-2xl border ${isDark ? 'bg-neutral-900 border-neutral-800' : 'bg-white border-neutral-200'} overflow-hidden`}
+                ref={dialogRef}
+                role="dialog"
+                aria-modal="true"
+                aria-label="Search tags"
+                tabIndex={-1}
+                className={`w-[400px] max-h-[60vh] flex flex-col rounded-xl shadow-2xl border outline-none ${isDark ? 'bg-neutral-900 border-neutral-800' : 'bg-white border-neutral-200'} overflow-hidden`}
                 onClick={e => e.stopPropagation()}
             >
                 {/* Header / Search */}
@@ -105,9 +155,9 @@ export const TagSearchModal = () => {
                         placeholder="Search tags..."
                         value={searchQuery}
                         onChange={e => setSearchQuery(e.target.value)}
-                        className={`flex-1 bg-transparent outline-none font-mono text-sm ${isDark ? 'text-white placeholder:text-neutral-600' : 'text-black placeholder:text-neutral-400'}`}
+                        className={`flex-1 bg-transparent outline-none font-mono text-sm ${isDark ? 'text-white placeholder:text-neutral-500' : 'text-black placeholder:text-neutral-500'}`}
                     />
-                    <button onClick={() => { setIsOpen(false); setTagWheel(null); }} className={`p-1 rounded-md hover:bg-neutral-500/20 transition-colors ${isDark ? 'text-neutral-400' : 'text-neutral-500'}`}>
+                    <button onClick={() => { setIsOpen(false); setTagWheel(null); }} aria-label="Close tag search" className={`p-1 rounded-md hover:bg-neutral-500/20 transition-colors ${isDark ? 'text-neutral-400' : 'text-neutral-500'}`}>
                         <X className="w-5 h-5" />
                     </button>
                 </div>

@@ -32,3 +32,19 @@ steel-updater-worker/
 # Analysis & development logs
 logs/
 .claude/*
+
+# AI assistant config — internal only, must never ship to the public release
+CLAUDE.md
+.claude/
+
+# steel-canvas-server local artifacts
+steel-canvas-server/tmp/
+steel-canvas-server/*.err
+
+# Tauri mobile generated project + build artifacts (~2GB, regenerable: `npm run tauri android init`)
+src-tauri/gen/
+
+# Gradle build artifacts of the weboverlay plugin (.tauri is injected by the Tauri CLI on build)
+src-tauri/tauri-plugin-weboverlay/android/build/
+src-tauri/tauri-plugin-weboverlay/android/.gradle/
+src-tauri/tauri-plugin-weboverlay/android/.tauri/

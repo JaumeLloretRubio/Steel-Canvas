@@ -7,21 +7,35 @@ import { TagWheel } from './components/ui/TagWheel';
 import { TagSearchModal } from './components/ui/TagSearchModal';
 import { ExportModal } from './components/ui/ExportModal';
 import { WebNodeModal } from './components/ui/WebNodeModal';
+import { MobileToolbar } from './components/ui/MobileToolbar';
+import { CanvasBrowser } from './components/browser/CanvasBrowser';
 import { useStore } from './store/useStore';
-import { check } from '@tauri-apps/plugin-updater';
 import { listen } from '@tauri-apps/api/event';
 import { useEffect } from 'react';
 import { loadStateFromPath } from './lib/persistence';
+import { closeCanvasToMenu } from './lib/canvasLibrary';
+import { initMcpBridge } from './lib/mcpBridge';
+import { isMobile } from './lib/platform';
+import { Home, Network, LayoutList } from 'lucide-react';
+import { lazy, Suspense } from 'react';
+
+// BlockNote is heavy — only load it when the Notes view is activated
+const NotesView = lazy(() => import('./components/notes/NotesView'));
 
 function App() {
   const theme = useStore((state) => state.theme);
+  const view = useStore((state) => state.view);
+  const canvasViewMode = useStore((state) => state.canvasViewMode);
+  const setCanvasViewMode = useStore((state) => state.setCanvasViewMode);
 
   useEffect(() => {
+    if (isMobile()) return; // plugin-updater no existe en móvil
     const initUpdater = async () => {
       const { autoUpdate, licenseKey, setAutoUpdate, showError } = useStore.getState();
       if (!autoUpdate || !licenseKey) return;
 
       try {
+        const { check } = await import('@tauri-apps/plugin-updater');
         const update = await check();
         if (update) {
           showError(`[SYSTEM] Official Update v${update.version} available. Type /update to install.`);
@@ -66,10 +80,17 @@ function App() {
       const path = event.payload;
       if (path && path.endsWith('.steel')) {
         await loadStateFromPath(path);
+        // File association / Explorer double-click skips the browser menu
+        useStore.getState().setView('canvas');
         useStore.getState().showSuccess(`Loaded workspace: ${path.split(/[\\/]/).pop()}`);
       }
     });
     return () => { unlisten.then(fn => fn()); };
+  }, []);
+
+  // Register the MCP tool-call bridge (the Rust server is started on demand via /mcp)
+  useEffect(() => {
+    if (!isMobile()) initMcpBridge();
   }, []);
 
   // Pause CSS animations when tab is hidden to prevent GPU waste
@@ -87,15 +108,46 @@ function App() {
         }`}
       onContextMenu={(e) => e.preventDefault()}
     >
-      <Canvas />
-      <CliBar />
-      <ContextMenu />
-      <NoteEditor />
-      <TagWheel />
-      <TagSearchModal />
-      <ExportModal />
-      <WebNodeModal />
-      <AutosaveManager />
+      {view === 'browser' ? (
+        <CanvasBrowser />
+      ) : (
+        <>
+          {canvasViewMode === 'notes' ? (
+            <Suspense fallback={<div className="absolute inset-0 flex items-center justify-center text-neutral-400 text-sm">Loading…</div>}>
+              <NotesView />
+            </Suspense>
+          ) : (
+            <Canvas />
+          )}
+          <button
+            onClick={() => closeCanvasToMenu()}
+            title="Save & return to library"
+            aria-label="Save and return to library"
+            className="fixed top-3 left-3 z-[90] border border-neutral-800 bg-[#0f0f0f]/80 backdrop-blur-sm p-2 text-neutral-500 hover:text-white hover:border-neutral-600 transition-colors"
+            style={isMobile() ? { top: 'max(env(safe-area-inset-top), 28px)' } : undefined}
+          >
+            <Home className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => setCanvasViewMode(canvasViewMode === 'notes' ? 'graph' : 'notes')}
+            title={canvasViewMode === 'notes' ? 'Switch to graph canvas' : 'Switch to Notes view'}
+            aria-label={canvasViewMode === 'notes' ? 'Switch to graph canvas' : 'Switch to Notes view'}
+            className="fixed top-3 left-12 z-[90] border border-neutral-800 bg-[#0f0f0f]/80 backdrop-blur-sm p-2 text-neutral-500 hover:text-white hover:border-neutral-600 transition-colors"
+            style={isMobile() ? { top: 'max(env(safe-area-inset-top), 28px)', left: '3.5rem' } : undefined}
+          >
+            {canvasViewMode === 'notes' ? <Network className="w-4 h-4" /> : <LayoutList className="w-4 h-4" />}
+          </button>
+          <CliBar />
+          {canvasViewMode === 'graph' && <ContextMenu />}
+          <NoteEditor />
+          <TagWheel />
+          <TagSearchModal />
+          <ExportModal />
+          <WebNodeModal />
+          <MobileToolbar />
+          <AutosaveManager />
+        </>
+      )}
       {/* Inline CSS for edge animations — no GPU hints to prevent compositor layer leak */}
       <style>{`
         @keyframes dash {
@@ -107,6 +159,14 @@ function App() {
         }
         .animations-paused .animated-path {
           animation-play-state: paused;
+        }
+        /* WCAG 2.3.3: respetar la preferencia de movimiento reducido del sistema */
+        @media (prefers-reduced-motion: reduce) {
+          *, *::before, *::after {
+            animation-duration: 0.01ms !important;
+            animation-iteration-count: 1 !important;
+            transition-duration: 0.01ms !important;
+          }
         }
       `}</style>
     </main>

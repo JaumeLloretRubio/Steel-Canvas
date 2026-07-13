@@ -1,5 +1,6 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useLayoutEffect, useState, useRef } from 'react';
 import { useStore } from '../../store/useStore';
+import { useShallow } from 'zustand/react/shallow';
 import { dispatchCommand } from '../../lib/commandDispatcher';
 import { saveStateToFile, loadStateFromFile, newCanvas } from '../../lib/persistence';
 import {
@@ -21,13 +22,54 @@ const PALETTE = [
 ];
 
 export const ContextMenu = () => {
-    const { contextMenu, setContextMenu, deleteNode, nodes, folders } = useStore();
+    // Selector con useShallow — useStore() a pelo re-renderizaba en cada cambio del store
+    const { contextMenu, setContextMenu, deleteNode, nodes, folders } = useStore(useShallow(state => ({
+        contextMenu: state.contextMenu,
+        setContextMenu: state.setContextMenu,
+        deleteNode: state.deleteNode,
+        nodes: state.nodes,
+        folders: state.folders
+    })));
     const [isRenaming, setIsRenaming] = useState(false);
     const [renameValue, setRenameValue] = useState('');
+    const [exportOpen, setExportOpen] = useState(false);
     const renameInputRef = useRef<HTMLInputElement>(null);
+    const menuRef = useRef<HTMLDivElement>(null);
+    // Posición ajustada al viewport (el menú no debe salirse de pantalla)
+    const [clampedPos, setClampedPos] = useState<{ x: number; y: number } | null>(null);
 
     // Reset rename state when menu reopens
-    useEffect(() => { setIsRenaming(false); }, [contextMenu]);
+    useEffect(() => { setIsRenaming(false); setExportOpen(false); }, [contextMenu]);
+
+    // Clamp al viewport + foco al primer elemento (accesibilidad teclado)
+    useLayoutEffect(() => {
+        if (!contextMenu || !menuRef.current) {
+            setClampedPos(null);
+            return;
+        }
+        const rect = menuRef.current.getBoundingClientRect();
+        const margin = 8;
+        const x = Math.min(contextMenu.x, window.innerWidth - rect.width - margin);
+        const y = Math.min(contextMenu.y, window.innerHeight - rect.height - margin);
+        setClampedPos({ x: Math.max(margin, x), y: Math.max(margin, y) });
+        // Mover el foco dentro del menú para navegación por teclado
+        const first = menuRef.current.querySelector<HTMLElement>('button');
+        first?.focus();
+    }, [contextMenu]);
+
+    // Navegación con flechas entre items del menú
+    const handleMenuKeyDown = (e: React.KeyboardEvent) => {
+        if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+        const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>('button') ?? [])
+            .filter(el => el.getClientRects().length > 0);
+        if (items.length === 0) return;
+        e.preventDefault();
+        const idx = items.indexOf(document.activeElement as HTMLElement);
+        const next = e.key === 'ArrowDown'
+            ? items[(idx + 1) % items.length]
+            : items[(idx - 1 + items.length) % items.length];
+        next.focus();
+    };
 
     // Close menu on clicks or escape
     useEffect(() => {
@@ -78,6 +120,7 @@ export const ContextMenu = () => {
                     if (e.key === 'Escape') setContextMenu(null);
                     e.stopPropagation();
                 }}
+                aria-label="New name"
                 className="w-full bg-neutral-900 text-white text-sm px-2 py-1.5 rounded border border-neutral-600 focus:border-blue-500 outline-none font-mono"
             />
         </div>
@@ -89,8 +132,17 @@ export const ContextMenu = () => {
 
     return (
         <div
+            ref={menuRef}
+            role="menu"
+            aria-label="Context menu"
+            onKeyDown={handleMenuKeyDown}
             className="absolute z-[100] w-56 bg-neutral-900 border border-neutral-700 shadow-2xl rounded-lg py-1 flex flex-col animate-in fade-in zoom-in-95 duration-100"
-            style={{ left: contextMenu.x, top: contextMenu.y }}
+            style={{
+                left: clampedPos?.x ?? contextMenu.x,
+                top: clampedPos?.y ?? contextMenu.y,
+                // Evitar flash en la posición sin clampear durante el primer layout
+                visibility: clampedPos ? 'visible' : 'hidden'
+            }}
             onContextMenu={(e) => e.preventDefault()} // Prevent native menu chaining
             onClick={(e) => e.stopPropagation()}
         >
@@ -173,7 +225,8 @@ export const ContextMenu = () => {
                                         }
                                     })}
                                     title={c.name}
-                                    className={`w-4 h-4 rounded-full border border-neutral-600 transition-transform hover:scale-125 ${targetNode.color === c.value ? 'ring-2 ring-white/50' : ''}`}
+                                    aria-label={`Color ${c.name}`}
+                                    className={`w-4 h-4 rounded-full border border-neutral-600 transition-transform hover:scale-125 ${(targetNode.color || '') === c.value ? 'ring-2 ring-white/50' : ''}`}
                                     style={{ backgroundColor: c.value ? c.hex : 'transparent' }}
                                 />
                             ))}
@@ -182,15 +235,20 @@ export const ContextMenu = () => {
 
                     <div className="h-px bg-neutral-800 my-1"></div>
 
-                    {/* EXPORT SUBMENU */}
+                    {/* EXPORT SUBMENU — click/Enter para abrir: hover no existe en táctil ni teclado */}
                     <div className="relative group">
-                        <button className="flex items-center justify-between w-full px-4 py-2 text-sm text-blue-400 hover:bg-neutral-800 transition-colors text-left">
+                        <button
+                            onClick={(e) => { e.stopPropagation(); setExportOpen(v => !v); }}
+                            aria-expanded={exportOpen}
+                            aria-haspopup="menu"
+                            className="flex items-center justify-between w-full px-4 py-2 text-sm text-blue-400 hover:bg-neutral-800 transition-colors text-left"
+                        >
                             <div className="flex items-center gap-3">
                                 <DownloadCloud className="w-4 h-4" /> Export Graph
                             </div>
                             <span className="text-neutral-500 text-xs">▶</span>
                         </button>
-                        <div className="absolute top-0 left-full hidden group-hover:block pl-1">
+                        <div className={`absolute top-0 left-full pl-1 ${exportOpen ? 'block' : 'hidden group-hover:block'}`}>
                             <div className="w-40 bg-neutral-900 border border-neutral-700 shadow-2xl rounded-lg py-1">
                                 <button onClick={() => handleAction(() => {
                                     const { nodes, edges, setExportModal } = useStore.getState();
@@ -254,7 +312,8 @@ export const ContextMenu = () => {
                                         useStore.getState().updateFolder(targetFolder.id, { color: c.value || undefined });
                                     })}
                                     title={c.name}
-                                    className={`w-4 h-4 rounded-full border border-neutral-600 transition-transform hover:scale-125 ${targetFolder.color === c.value ? 'ring-2 ring-white/50' : ''}`}
+                                    aria-label={`Color ${c.name}`}
+                                    className={`w-4 h-4 rounded-full border border-neutral-600 transition-transform hover:scale-125 ${(targetFolder.color || '') === c.value ? 'ring-2 ring-white/50' : ''}`}
                                     style={{ backgroundColor: c.value ? c.hex : 'transparent' }}
                                 />
                             ))}

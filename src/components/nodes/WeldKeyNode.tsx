@@ -76,7 +76,7 @@ export const WeldKeyNode = () => {
                     value={playerName}
                     onChange={(e) => setPlayerName(e.target.value)}
                     placeholder="Anonymous"
-                    className="flex-1 bg-transparent text-xs text-neutral-300 outline-none placeholder:text-neutral-600 font-mono pointer-events-auto"
+                    className="flex-1 bg-transparent text-xs text-neutral-300 outline-none placeholder:text-neutral-500 font-mono pointer-events-auto"
                     maxLength={15}
                 />
             </div>

@@ -21,6 +21,20 @@
     "fs:allow-read-file",
     "fs:allow-read-text-file",
     "fs:allow-exists",
-    "process:default"
+    "fs:allow-read-dir",
+    "fs:allow-rename",
+    "fs:allow-remove",
+    "fs:allow-mkdir",
+    "fs:allow-copy-file",
+    "fs:allow-stat",
+    {
+      "identifier": "fs:scope",
+      "allow": [
+        { "path": "$APPDATA/canvases" },
+        { "path": "$APPDATA/canvases/**" }
+      ]
+    },
+    "os:default",
+    "weboverlay:default"
   ]
 }

@@ -24,7 +24,7 @@
           "**"
         ]
       },
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss://steelserver.onrender.com wss://*.onrender.com https://steel-1100.metered.live https://*.expressturn.com turn:free.expressturn.com stun:stun.l.google.com stun:stun1.l.google.com ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost https://asset.localhost blob: data:; font-src 'self' data:; frame-src 'self' asset: http://asset.localhost https://asset.localhost; media-src 'self' asset: http://asset.localhost https://asset.localhost; object-src 'self' asset: http://asset.localhost https://asset.localhost"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss://steelserver.onrender.com wss://*.onrender.com https://steel-1100.metered.live https://*.expressturn.com turn:free.expressturn.com stun:stun.l.google.com stun:stun1.l.google.com ipc: http://ipc.localhost; img-src 'self' asset: http://asset.localhost https://asset.localhost blob: data:; font-src 'self' data:; frame-src 'self' https: asset: http://asset.localhost https://asset.localhost; media-src 'self' asset: http://asset.localhost https://asset.localhost; object-src 'self' asset: http://asset.localhost https://asset.localhost"
     }
   },
   "bundle": {
@@ -49,7 +49,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBEMkYyNUFENDY4MDY0QzMKUldURFpJQkdyU1V2RFgyOEF2c1JtOHptSEFERGlwR3RzZm45S3NBelBBT2NTTmorWmxzNE1mdDYK",
       "endpoints": [
-        "www.yourserverupdater.com/update.json"
+        "https://www.yourserverupdater.com/update.json"
       ]
     }
   }

@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useStore } from '../../store/useStore';
 import { useShallow } from 'zustand/react/shallow';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { X, GripVertical, FileDown } from 'lucide-react';
 import { exportNodes } from '../../lib/exportEngine';
 import { Node } from '../../types';
@@ -53,7 +54,8 @@ const SortableNodeRow = ({ item, toggleSelection, getNodeColorHex }: any) => {
             <div
                 {...attributes}
                 {...listeners}
-                className="text-neutral-600 cursor-grab active:cursor-grabbing hover:text-neutral-400 p-1"
+                aria-label={`Reorder ${node.name || 'unnamed node'}`}
+                className="text-neutral-500 cursor-grab active:cursor-grabbing hover:text-neutral-400 p-1"
             >
                 <GripVertical className="w-5 h-5" />
             </div>
@@ -61,6 +63,7 @@ const SortableNodeRow = ({ item, toggleSelection, getNodeColorHex }: any) => {
                 type="checkbox"
                 checked={selected}
                 onChange={() => toggleSelection(node.id)}
+                aria-label={`Include ${node.name || 'unnamed node'} in export`}
                 className="w-4 h-4 cursor-pointer accent-blue-500"
             />
             <div
@@ -87,6 +90,7 @@ export const ExportModal = () => {
     })));
 
     const [orderedNodes, setOrderedNodes] = useState<{ node: Node, selected: boolean }[]>([]);
+    const dialogRef = useFocusTrap<HTMLDivElement>(!!exportModal, () => setExportModal(null));
 
     const sensors = useSensors(
         useSensor(PointerSensor),
@@ -145,16 +149,24 @@ export const ExportModal = () => {
 
     return (
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
-            <div className="bg-[#111111] border border-neutral-800 rounded-xl overflow-hidden shadow-2xl w-full max-w-2xl max-h-[80vh] flex flex-col">
+            <div
+                ref={dialogRef}
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="export-modal-title"
+                tabIndex={-1}
+                className="bg-[#111111] border border-neutral-800 rounded-xl overflow-hidden shadow-2xl w-full max-w-2xl max-h-[80vh] flex flex-col outline-none"
+            >
 
                 {/* Header */}
                 <div className="h-14 border-b border-neutral-800 flex items-center justify-between px-6 bg-[#161616]">
                     <div className="flex items-center gap-3">
                         <FileDown className="w-5 h-5 text-blue-400" />
-                        <h2 className="text-white font-mono font-bold">Export Subgraph as .{fileFormatStr}</h2>
+                        <h2 id="export-modal-title" className="text-white font-mono font-bold">Export Subgraph as .{fileFormatStr}</h2>
                     </div>
                     <button
                         onClick={() => setExportModal(null)}
+                        aria-label="Close export dialog"
                         className="p-2 hover:bg-neutral-800 rounded-lg text-neutral-400 hover:text-white transition-colors"
                     >
                         <X className="w-5 h-5" />

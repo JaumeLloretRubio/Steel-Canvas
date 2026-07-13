@@ -1,18 +1,29 @@
 use std::fs;
-use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::sync::Mutex;
-use tauri::{AppHandle, Emitter, Manager};
 use base64::Engine;
+
+#[cfg(desktop)]
+use std::collections::HashMap;
+#[cfg(desktop)]
+use std::io::{Read, Write};
+#[cfg(desktop)]
+use std::sync::Mutex;
+#[cfg(desktop)]
+use tauri::{AppHandle, Emitter};
+#[cfg(desktop)]
 use portable_pty::{native_pty_system, CommandBuilder, PtySize, MasterPty};
 
+#[cfg(desktop)]
 mod ast_tester;
+#[cfg(desktop)]
+mod mcp;
 
+#[cfg(desktop)]
 struct PTYProcess {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
 }
 
+#[cfg(desktop)]
 struct AppState {
     ptys: Mutex<HashMap<String, PTYProcess>>,
 }
@@ -38,6 +49,13 @@ fn save_file(path: &str, content: &str) -> Result<(), String> {
 #[tauri::command]
 fn load_file(path: &str) -> Result<String, String> {
     fs::read_to_string(path).map_err(|e| e.to_string())
+}
+
+/// Comprueba si una ruta existe. Usado por el frontend para distinguir
+/// "fichero de otro equipo" de "fichero local válido" al abrir nodos.
+#[tauri::command]
+fn file_exists(path: &str) -> bool {
+    std::path::Path::new(path).exists()
 }
 
 /// Read a file as raw bytes and return base64-encoded string.
@@ -70,6 +88,7 @@ fn save_temp_binary(name: String, content_base64: String) -> Result<String, Stri
     Ok(path.to_string_lossy().to_string())
 }
 
+#[cfg(desktop)]
 #[derive(serde::Serialize)]
 struct ParsedNode {
     id: String,
@@ -79,6 +98,7 @@ struct ParsedNode {
     folder_id: Option<String>,
 }
 
+#[cfg(desktop)]
 #[derive(serde::Serialize, Clone)]
 struct ParsedFolder {
     id: String,
@@ -86,12 +106,14 @@ struct ParsedFolder {
     parent_folder_id: Option<String>,
 }
 
+#[cfg(desktop)]
 #[derive(serde::Serialize)]
 struct ParsedEdge {
     source: String,
     target_name: String,
 }
 
+#[cfg(desktop)]
 #[derive(serde::Serialize)]
 struct DirectoryDropResult {
     folders: Vec<ParsedFolder>,
@@ -99,6 +121,7 @@ struct DirectoryDropResult {
     edges: Vec<ParsedEdge>,
 }
 
+#[cfg(desktop)]
 fn scan_directory(
     path: &std::path::Path,
     parent_folder_id: Option<String>,
@@ -198,6 +221,7 @@ fn scan_directory(
     }
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 fn open_in_vscode(path: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
@@ -222,6 +246,7 @@ fn open_in_vscode(path: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 fn spawn_pty(node_id: String, app_handle: AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
     let pty_system = native_pty_system();
@@ -263,6 +288,7 @@ fn spawn_pty(node_id: String, app_handle: AppHandle, state: tauri::State<'_, App
     Ok(())
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 fn write_pty(node_id: String, data: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
     if let Some(pty) = state.ptys.lock().unwrap().get_mut(&node_id) {
@@ -272,6 +298,7 @@ fn write_pty(node_id: String, data: String, state: tauri::State<'_, AppState>) -
     Ok(())
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 fn resize_pty(node_id: String, rows: u16, cols: u16, state: tauri::State<'_, AppState>) -> Result<(), String> {
     if let Some(pty) = state.ptys.lock().unwrap().get(&node_id) {
@@ -285,6 +312,7 @@ fn resize_pty(node_id: String, rows: u16, cols: u16, state: tauri::State<'_, App
     Ok(())
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 fn process_directory_drop(path: &str) -> Result<String, String> {
     let mut folders = Vec::new();
@@ -344,6 +372,7 @@ fn process_directory_drop(path: &str) -> Result<String, String> {
 
 /// Creates a native child webview inside the main window at the given position/size.
 /// This bypasses iframe X-Frame-Options restrictions since it's a real browser instance.
+#[cfg(desktop)]
 #[tauri::command]
 async fn create_webview(
     app: AppHandle,
@@ -390,6 +419,7 @@ async fn create_webview(
 }
 
 /// Destroys (closes) a child webview by its label.
+#[cfg(desktop)]
 #[tauri::command]
 async fn destroy_webview(app: AppHandle, label: String) -> Result<(), String> {
     use tauri::Manager;
@@ -400,6 +430,7 @@ async fn destroy_webview(app: AppHandle, label: String) -> Result<(), String> {
 }
 
 /// Repositions and resizes an existing child webview.
+#[cfg(desktop)]
 #[tauri::command]
 async fn resize_webview(
     app: AppHandle,
@@ -423,6 +454,7 @@ async fn resize_webview(
 }
 
 /// Navigates an existing child webview to a new URL.
+#[cfg(desktop)]
 #[tauri::command]
 async fn navigate_webview(app: AppHandle, label: String, url: String) -> Result<(), String> {
     use tauri::Manager;
@@ -438,33 +470,54 @@ async fn navigate_webview(app: AppHandle, label: String, url: String) -> Result<
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(AppState { ptys: Mutex::new(HashMap::new()) })
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
-            // Check CLI args for a .steel file (Windows file association passes it as argument)
+        .plugin(tauri_plugin_os::init())
+        .plugin(tauri_plugin_weboverlay::init());
+
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(AppState { ptys: Mutex::new(HashMap::new()) })
+        .manage(mcp::McpState::default());
+
+    let builder = builder.setup(|_app| {
+        // Check CLI args for a .steel file (Windows file association passes it as argument)
+        #[cfg(desktop)]
+        {
             let args: Vec<String> = std::env::args().collect();
             if let Some(file_path) = args.iter().skip(1).find(|a| a.ends_with(".steel")) {
                 let path = file_path.clone();
-                let handle = app.handle().clone();
+                let handle = _app.handle().clone();
                 // Emit after a short delay to ensure the frontend is ready
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     let _ = handle.emit("open-file", path);
                 });
             }
-            Ok(())
-        })
-        .invoke_handler(tauri::generate_handler![
-            save_graph, load_graph, save_file, save_file_binary, save_temp_binary, load_file, load_file_binary, process_directory_drop, open_in_vscode,
-            spawn_pty, write_pty, resize_pty,
-            create_webview, destroy_webview, resize_webview, navigate_webview
-        ])
+        }
+        Ok(())
+    });
+
+    #[cfg(desktop)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        save_graph, load_graph, save_file, save_file_binary, save_temp_binary, load_file, load_file_binary, file_exists, process_directory_drop, open_in_vscode,
+        spawn_pty, write_pty, resize_pty,
+        create_webview, destroy_webview, resize_webview, navigate_webview,
+        mcp::start_mcp_server, mcp::stop_mcp_server, mcp::mcp_status, mcp::mcp_tool_result
+    ]);
+
+    // Mobile: solo file I/O. PTY, MCP, webviews, AST drop son desktop-only.
+    #[cfg(mobile)]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        save_graph, load_graph, save_file, save_file_binary, save_temp_binary, load_file, load_file_binary, file_exists
+    ]);
+
+    builder
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -6,6 +6,8 @@ import { EdgesLayer } from './EdgesLayer';
 import { FolderComponent } from '../folders/FolderComponent';
 import { WeldKeyNode } from '../nodes/WeldKeyNode';
 import { GhostCursors } from './GhostCursors';
+import { isMobile } from '../../lib/platform';
+import { weldState, weldUndo, weldRedo, getAwareness } from '../../lib/weldNetwork';
 
 export const Canvas = () => {
     // Subscribe to nodes so we render them
@@ -34,6 +36,19 @@ export const Canvas = () => {
 
     const isDragging = useRef(false);
     const lastPos = useRef({ x: 0, y: 0 });
+
+    // Touch: pinch-zoom (2 punteros sobre fondo) + long-press (context menu)
+    const activePointers = useRef(new Map<number, { x: number; y: number }>());
+    const pinchLastDist = useRef<number | null>(null);
+    const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const longPressStart = useRef({ x: 0, y: 0 });
+
+    const cancelLongPress = useCallback(() => {
+        if (longPressTimer.current) {
+            clearTimeout(longPressTimer.current);
+            longPressTimer.current = null;
+        }
+    }, []);
 
     // GPU compositing toggle: promote layer during active transforms for 60fps,
     // then drop it to force re-rasterization at the current scale (fixes blurry zoom)
@@ -113,30 +128,36 @@ export const Canvas = () => {
     }, [handleWheel]);
 
     // Global Keybind and Mouse Tracking for Shortcuts
-    const lastMousePosScreen = useRef({ x: 0, y: 0 });
+    // Inicializar al centro: si el ratón nunca se movió, la TagWheel no sale en (0,0)
+    const lastMousePosScreen = useRef({ x: window.innerWidth / 2, y: window.innerHeight / 2 });
     useEffect(() => {
         const handleMouseMove = (e: MouseEvent) => {
             lastMousePosScreen.current = { x: e.clientX, y: e.clientY };
         };
         const handleKeyDown = (e: KeyboardEvent) => {
+            const target = e.target as HTMLElement;
+            // BlockNote y otros editores son contentEditable — no solo INPUT/TEXTAREA
+            const isTyping = ['INPUT', 'TEXTAREA'].includes(target.tagName) || target.isContentEditable;
             // Ctrl+S → save
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
                 e.preventDefault();
                 import('../../lib/persistence').then(m => m.saveStateToFile());
                 return;
             }
-            // Ctrl+Z → undo, Ctrl+Shift+Z → redo
+            // Ctrl+Z → undo, Ctrl+Shift+Z → redo (el editor de bloques tiene su propio undo)
             if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-                if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) return;
+                if (isTyping) return;
                 e.preventDefault();
                 if (e.shiftKey) {
-                    import('../../lib/weldNetwork').then(m => m.weldRedo());
+                    weldRedo();
                 } else {
-                    import('../../lib/weldNetwork').then(m => m.weldUndo());
+                    weldUndo();
                 }
                 return;
             }
-            if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) return;
+            if (isTyping) return;
+            // Atajos de una tecla: ignorar si hay modificadores (Ctrl+A, etc.)
+            if (e.ctrlKey || e.metaKey || e.altKey) return;
             if (e.key === 'F2') {
                 e.preventDefault();
                 const state = useStore.getState();
@@ -177,6 +198,34 @@ export const Canvas = () => {
             return;
         }
 
+        activePointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (activePointers.current.size === 2) {
+            // Segundo dedo: entra pinch, suprime pan/selección/long-press
+            cancelLongPress();
+            isDragging.current = false;
+            isDrawingSelection.current = false;
+            setSelectionBox(null);
+            const pts = Array.from(activePointers.current.values());
+            pinchLastDist.current = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+            return;
+        }
+
+        if (e.pointerType === 'touch') {
+            longPressStart.current = { x: e.clientX, y: e.clientY };
+            const cx = e.clientX;
+            const cy = e.clientY;
+            cancelLongPress();
+            longPressTimer.current = setTimeout(() => {
+                longPressTimer.current = null;
+                isDragging.current = false;
+                const rect = canvasRef.current?.getBoundingClientRect();
+                const t = useStore.getState().transform;
+                const worldX = ((cx - (rect?.left ?? 0)) - t.x) / t.scale;
+                const worldY = ((cy - (rect?.top ?? 0)) - t.y) / t.scale;
+                useStore.getState().setContextMenu({ x: cx, y: cy, worldX, worldY, type: 'global' });
+            }, 500);
+        }
+
         if (e.shiftKey) {
             const currentTransform = useStore.getState().transform;
             const rect = canvasRef.current?.getBoundingClientRect();
@@ -201,14 +250,43 @@ export const Canvas = () => {
         const currentTransform = useStore.getState().transform;
         const rect = canvasRef.current?.getBoundingClientRect();
 
+        if (activePointers.current.has(e.pointerId)) {
+            activePointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        }
+
+        // Pinch zoom: misma matemática que handleWheel, anclada en el punto medio
+        if (activePointers.current.size >= 2) {
+            const pts = Array.from(activePointers.current.values());
+            const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+            const last = pinchLastDist.current;
+            pinchLastDist.current = dist;
+            if (last && last > 0 && rect) {
+                const midX = (pts[0].x + pts[1].x) / 2 - rect.left;
+                const midY = (pts[0].y + pts[1].y) / 2 - rect.top;
+                const newScale = Math.min(Math.max(currentTransform.scale * (dist / last), 0.2), 3);
+                const worldX = (midX - currentTransform.x) / currentTransform.scale;
+                const worldY = (midY - currentTransform.y) / currentTransform.scale;
+                const newX = midX - worldX * newScale;
+                const newY = midY - worldY * newScale;
+                applyTransformVisually(newX, newY, newScale);
+                useStore.setState(() => ({ transform: { x: newX, y: newY, scale: newScale } }));
+            }
+            return;
+        }
+
+        // Cancelar long-press si el dedo se mueve >10px
+        if (longPressTimer.current && e.pointerType === 'touch') {
+            const dx = e.clientX - longPressStart.current.x;
+            const dy = e.clientY - longPressStart.current.y;
+            if (dx * dx + dy * dy > 100) cancelLongPress();
+        }
+
         // Broadcast cursor to Swarm
         if (rect) {
             const currentX = (e.clientX - rect.left - currentTransform.x) / currentTransform.scale;
             const currentY = (e.clientY - rect.top - currentTransform.y) / currentTransform.scale;
-            import('../../lib/weldNetwork').then(({ getAwareness }) => {
-                const aw = getAwareness();
-                if (aw) aw.setLocalStateField('cursor', { x: currentX, y: currentY });
-            });
+            const aw = getAwareness();
+            if (aw) aw.setLocalStateField('cursor', { x: currentX, y: currentY });
         }
 
         if (isDrawingSelection.current) {
@@ -233,9 +311,11 @@ export const Canvas = () => {
             });
 
             const allNodes = useStore.getState().nodes;
-            const selectedNodeIds = allNodes.filter(n =>
-                n.x >= boxX1 && n.x <= boxX2 && n.y >= boxY1 && n.y <= boxY2
-            ).map(n => n.id);
+            // Tener en cuenta el radio visual: un nodo medio dentro de la caja también cuenta
+            const selectedNodeIds = allNodes.filter(n => {
+                const r = n.radius || (n.type === 'sketch' ? 40 : 24);
+                return n.x >= boxX1 - r && n.x <= boxX2 + r && n.y >= boxY1 - r && n.y <= boxY2 + r;
+            }).map(n => n.id);
 
             useStore.getState().setSelectedNodeIds(selectedNodeIds);
 
@@ -266,14 +346,27 @@ export const Canvas = () => {
         lastPos.current = { x: e.clientX, y: e.clientY };
     }, [applyTransformVisually]);
 
-    const handlePointerUp = useCallback(() => {
+    const handlePointerUp = useCallback((e?: React.PointerEvent) => {
         isDragging.current = false;
+        cancelLongPress();
+
+        if (e) activePointers.current.delete(e.pointerId);
+        if (activePointers.current.size < 2) pinchLastDist.current = null;
+
+        // Al salir de un pinch con un dedo aún apoyado, ese dedo retoma el pan
+        if (e && activePointers.current.size === 1) {
+            const remaining = activePointers.current.values().next().value;
+            if (remaining) {
+                isDragging.current = true;
+                lastPos.current = { x: remaining.x, y: remaining.y };
+            }
+        }
 
         if (isDrawingSelection.current) {
             isDrawingSelection.current = false;
             setSelectionBox(null);
         }
-    }, []);
+    }, [cancelLongPress]);
 
     const handleDoubleClick = useCallback((e: React.MouseEvent) => {
         if (e.target !== canvasRef.current && (e.target as Element).id !== 'canvas-background') {
@@ -301,9 +394,10 @@ export const Canvas = () => {
     }, []);
 
 
-    // File Drag & Drop using Tauri API 
+    // File Drag & Drop using Tauri API
     // Uses [] deps so it doesn't re-mount and duplicate listeners constantly
     useEffect(() => {
+        if (isMobile()) return; // sin drag-drop de Explorer en móvil
         let unlistenFn: (() => void) | null = null;
         let isMounted = true;
 
@@ -314,6 +408,9 @@ export const Canvas = () => {
                     if (!isMounted) return;
 
                     if (event.payload.type !== 'drop') return;
+                    // Con un editor de nota abierto, el drop lo gestiona el editor
+                    // de bloques (inserta bloques) — no crear nodos detrás del modal
+                    if (useStore.getState().activeNoteId) return;
                     const paths: string[] = event.payload.paths || [];
                     if (!paths || paths.length === 0) return;
 
@@ -336,8 +433,11 @@ export const Canvas = () => {
                     let dropX = window.innerWidth / 2;
                     let dropY = window.innerHeight / 2;
                     if (event.payload.position) {
-                        dropX = event.payload.position.x;
-                        dropY = event.payload.position.y;
+                        // Tauri entrega la posición en píxeles FÍSICOS — convertir a CSS px
+                        // o el drop cae desplazado con escalado de pantalla (125%/150%)
+                        const dpr = window.devicePixelRatio || 1;
+                        dropX = event.payload.position.x / dpr;
+                        dropY = event.payload.position.y / dpr;
                     }
 
                     const currentTransform = useStore.getState().transform;
@@ -623,23 +723,20 @@ export const Canvas = () => {
             if (['INPUT', 'TEXTAREA'].includes(target.tagName) || target.isContentEditable) return;
 
             if (e.key === 'Delete' || e.key === 'Backspace') {
-                const selectedIds = useStore.getState().selectedNodeIds;
-                if (selectedIds.length > 0) {
-                    selectedIds.forEach(id => useStore.getState().deleteNode(id));
-                    useStore.getState().setSelectedNodeIds([]);
-                }
+                const state = useStore.getState();
+                const { selectedNodeIds, selectedEdgeIds, selectedFolderIds } = state;
+                if (selectedNodeIds.length === 0 && selectedEdgeIds.length === 0 && selectedFolderIds.length === 0) return;
 
-                const selectedEdges = useStore.getState().selectedEdgeIds;
-                if (selectedEdges.length > 0) {
-                    selectedEdges.forEach(id => useStore.getState().deleteEdge(id));
-                    useStore.getState().setSelectedEdgeIds([]);
-                }
+                // Una sola transacción Yjs → un solo paso de undo para todo el borrado
+                weldState.ydoc.transact(() => {
+                    selectedNodeIds.forEach(id => state.deleteNode(id));
+                    selectedEdgeIds.forEach(id => state.deleteEdge(id));
+                    selectedFolderIds.forEach(id => state.deleteFolder(id));
+                });
 
-                const selectedFolders = useStore.getState().selectedFolderIds;
-                if (selectedFolders.length > 0) {
-                    selectedFolders.forEach(id => useStore.getState().deleteFolder(id));
-                    useStore.getState().setSelectedFolderIds([]);
-                }
+                state.setSelectedNodeIds([]);
+                state.setSelectedEdgeIds([]);
+                state.setSelectedFolderIds([]);
             }
         };
 
@@ -657,6 +754,7 @@ export const Canvas = () => {
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerLeave={handlePointerUp}
+            onPointerCancel={handlePointerUp}
             onDoubleClick={handleDoubleClick}
             onContextMenu={handleContextMenu}
         >

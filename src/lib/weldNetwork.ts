@@ -247,61 +247,44 @@ export const setWeldSyncCallback = (cb: typeof syncCallback) => {
     syncCallback = cb;
 };
 
-// Snapshot hashes for change detection — avoid full re-render when nothing changed
-let _lastNodesHash = '';
-let _lastEdgesHash = '';
-let _lastFoldersHash = '';
-
-/** Fast hash: concatenate IDs + mutable fields to detect changes without deep comparison */
-const quickHash = (map: Y.Map<any>, field: string = 'x'): string => {
-    const parts: string[] = [];
-    map.forEach((val: any, key: string) => {
-        parts.push(
-            key + ':' + (val?.[field] ?? '') +
-            ',' + (val?.name ?? '') +
-            ',' + (val?.summary?.length ?? 0) +
-            ',' + (val?.color ?? '') +
-            ',' + (val?.routing ?? '') +
-            ',' + (val?.stroke ?? '') +
-            ',' + (val?.tags?.join(',') ?? '')
-        );
-    });
-    return parts.join('|');
-};
-
 let _syncRafId: number | null = null;
 
-const handleYjsUpdate = () => {
-    if (!syncCallback) return;
-
-    // Debounce with RAF — coalesce multiple rapid Yjs updates into one React render
+/**
+ * Schedules a graph → Zustand sync on the next animation frame.
+ * Yjs map observers fire only when keys actually change (add/update/delete),
+ * so no hashing/diffing is needed — Yjs already did the change detection.
+ * This also means new node/edge fields propagate without touching this file
+ * (the old quickHash had to enumerate every render-relevant field by hand).
+ */
+const scheduleGraphSync = () => {
+    // Debounce with RAF — coalesce multiple rapid Yjs transactions into one React render
     if (_syncRafId !== null) return;
     _syncRafId = requestAnimationFrame(() => {
         _syncRafId = null;
         if (!syncCallback) return;
-
-        // Quick change detection — skip sync if nothing actually changed
-        const nodesHash = quickHash(weldState.yNodes);
-        const edgesHash = quickHash(weldState.yEdges, 'source');
-        const foldersHash = quickHash(weldState.yFolders, 'name');
-
-        if (nodesHash === _lastNodesHash && edgesHash === _lastEdgesHash && foldersHash === _lastFoldersHash) {
-            return; // No real changes — skip re-render
-        }
-
-        _lastNodesHash = nodesHash;
-        _lastEdgesHash = edgesHash;
-        _lastFoldersHash = foldersHash;
-
-        const newNodes = Array.from(weldState.yNodes.values()) as any[];
-        const newEdges = Array.from(weldState.yEdges.values()) as any[];
-        const newFolders = Array.from(weldState.yFolders.values()) as any[];
-
-        syncCallback(newNodes, newEdges, newFolders);
+        syncCallback(
+            Array.from(weldState.yNodes.values()) as any[],
+            Array.from(weldState.yEdges.values()) as any[],
+            Array.from(weldState.yFolders.values()) as any[]
+        );
     });
 };
 
-weldState.ydoc.on('update', handleYjsUpdate);
+// Observers live on the graph maps (not ydoc 'update') so Notes XmlFragment
+// edits don't trigger graph re-renders at all.
+const attachGraphObservers = () => {
+    weldState.yNodes.observe(scheduleGraphSync);
+    weldState.yEdges.observe(scheduleGraphSync);
+    weldState.yFolders.observe(scheduleGraphSync);
+};
+
+const detachGraphObservers = () => {
+    weldState.yNodes.unobserve(scheduleGraphSync);
+    weldState.yEdges.unobserve(scheduleGraphSync);
+    weldState.yFolders.unobserve(scheduleGraphSync);
+};
+
+attachGraphObservers();
 
 /**
  * Replaces the entire local CRDT document with a loaded binary.
@@ -312,21 +295,20 @@ export const applyWeldBinary = (binary: Uint8Array | null, currentRoomToRebind: 
         webrtcProvider = null;
     }
 
-    weldState.ydoc.off('update', handleYjsUpdate);
-    // Cancel pending sync RAF and invalidate change detection hashes
-    // Use sentinel value (not '') so the next hash comparison always detects a change —
-    // empty Yjs maps hash to '' which would collide with a '' reset, skipping the sync.
+    // Unhook observers from the old maps before swapping them out
+    detachGraphObservers();
     if (_syncRafId !== null) { cancelAnimationFrame(_syncRafId); _syncRafId = null; }
-    _lastNodesHash = '\x00INVALID';
-    _lastEdgesHash = '\x00INVALID';
-    _lastFoldersHash = '\x00INVALID';
 
     weldState.ydoc = new Y.Doc();
     weldState.yNodes = weldState.ydoc.getMap('nodes');
     weldState.yEdges = weldState.ydoc.getMap('edges');
     weldState.yFolders = weldState.ydoc.getMap('folders');
 
-    weldState.ydoc.on('update', handleYjsUpdate);
+    // Mounted BlockNote editors hold fragments of the old doc — force them to remount.
+    // Dynamic import avoids a static cycle (useStore imports weldNetwork).
+    import('../store/useStore').then(m => m.useStore.getState().bumpDocEpoch()).catch(() => { });
+
+    attachGraphObservers();
 
     // Recreate UndoManager for the new doc
     weldState.undoManager = new Y.UndoManager(
@@ -342,7 +324,8 @@ export const applyWeldBinary = (binary: Uint8Array | null, currentRoomToRebind: 
         }
     }
 
-    handleYjsUpdate();
+    // The whole doc was replaced — force a sync even if the maps are empty
+    scheduleGraphSync();
 
     if (currentRoomToRebind) {
         startWeld(currentRoomToRebind);

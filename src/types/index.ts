@@ -12,6 +12,8 @@ export type Node = {
   color?: string; // Tailwind color class or hex for aesthetic coloring
   isReadonly?: boolean; // Determines if user can rename or edit content
   ownerId?: string; // PeerId of the peer who owns this node (for P2P file sharing)
+  notesImported?: boolean; // One-time legacy summary -> block doc migration marker
+  notionImported?: boolean; // Legacy name of notesImported, persisted in older .steel files
 };
 
 export type StrokeData = {

@@ -1,0 +1,29 @@
+{
+  "name": "steel-canvas-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Headless always-on Weld peer that hosts a Steel canvas and persists it to disk.",
+  "bin": {
+    "steel-server": "dist/steel-server.cjs"
+  },
+  "scripts": {
+    "start": "node --experimental-strip-types src/index.ts",
+    "spike": "node spike.mjs",
+    "typecheck": "tsc --noEmit",
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@roamhq/wrtc": "^0.8.0",
+    "node-datachannel": "^0.32.3",
+    "ws": "^8.18.0",
+    "y-webrtc": "^10.3.0",
+    "yjs": "^13.6.29"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.5.0",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.6.0"
+  }
+}

@@ -1,10 +1,11 @@
+import { invoke } from '@tauri-apps/api/core';
 import { useStore } from '../store/useStore';
 import { saveStateToFile, loadStateFromFile, newCanvas } from './persistence';
 import { startWeld, stopWeld, testWeldConnectivity } from './weldNetwork';
-import { check } from '@tauri-apps/plugin-updater';
 import { exportNodes } from './exportEngine';
+import { isMobile } from './platform';
 
-const HELP_COMMANDS = [
+const HELP_COMMANDS: { name: string; description: string; args: string; desktopOnly?: boolean }[] = [
     { name: '/node', description: 'Create a new node', args: '[name] [x] [y]' },
     { name: '/link', description: 'Link two nodes', args: '[source_id] [target_id]' },
     { name: '/delete', description: 'Delete a node or edge', args: '[id]' },
@@ -14,22 +15,82 @@ const HELP_COMMANDS = [
     { name: '/save', description: 'Save the workspace to disk', args: '' },
     { name: '/load', description: 'Load a workspace from disk', args: '' },
     { name: '/new', description: 'Reset to a blank unsaved canvas', args: '' },
-    { name: '/term', description: 'Create a fully native terminal node', args: '[name] [x] [y]' },
+    { name: '/menu', description: 'Save and return to the canvas library', args: '' },
+    { name: '/term', description: 'Create a fully native terminal node', args: '[name] [x] [y]', desktopOnly: true },
     { name: '/sketch', description: 'Create a sketch (drawing) node', args: '[name] [x] [y]' },
     { name: '/weld', description: 'Connect directly to a P2P Multiplayer Swarm', args: '[start|cut|join|test] [id?]' },
+    { name: '/mcp', description: 'Expose this canvas as an MCP server for an AI agent', args: '[start|stop|status|auto on|off]', desktopOnly: true },
     { name: '/anim', description: 'Toggle edge animations globally', args: '[on|off]' },
     { name: '/autosave', description: 'Set autosave interval (0 = off)', args: '[seconds]' },
     { name: '/config', description: 'Configure system settings (eg: weld url)', args: '[module] [value]' },
     { name: '/register', description: 'Save your Official License Key', args: '[jwt_token]' },
-    { name: '/update', description: 'Check for Official OTA Updates', args: '' },
+    { name: '/update', description: 'Check for Official OTA Updates', args: '', desktopOnly: true },
     { name: '/autoupdate', description: 'Toggle automatic update checks on startup', args: '[on|off]' },
     { name: '/tag', description: 'Filter canvas by tag (reset to clear)', args: '[tagname|reset]' },
     { name: '/grid', description: 'Toggle grid snapping for node movement', args: '[on|off]' },
+    { name: '/view', description: 'Switch between graph canvas and note-style pages', args: '[note|graph|toggle]' },
     { name: '/help', description: 'Show all available commands', args: '[pdf|md|txt]' },
+    { name: '/changelog', description: 'Show what changed since the last release', args: '[pdf|md|txt]' },
 ];
 
+const CHANGELOG_TEXT = `# What's New
+
+Everything added since the last public release.
+
+## Notes View
+
+A second, document-style way to browse the same graph — toggle with \`/view [note|graph|toggle]\`.
+
+- Sidebar with a page tree: folders (by spatial membership and folder-to-folder links), search, per-folder collapse, resizable width (persisted between sessions), drawer mode on mobile.
+- Per-node page: inline-editable title, type/tag/file-path badges, a connections panel (the graph's edges), and a full block editor.
+- Collaborative block editor (BlockNote over Yjs): rich text, headings, lists, tables, images, video, audio. Content lives in the shared Yjs document, so it syncs over Weld and autosaves into the \`.steel\` file. Remote cursors match canvas colors.
+- Two-way \`@node\` mentions: mentioning a node creates the graph edge; deleting the mention removes it.
+- Steel-specific blocks: code snippet (from a local file, with line range + syntax highlight), file reference, and 3D model viewer (obj/stl/fbx/glb/gltf).
+- OS drag & drop straight into a note: each dropped file becomes its matching block type.
+
+## MCP Server (canvas as an agent tool)
+
+Steel can expose the open canvas as a local MCP server so an external agent (Claude Code, Claude Desktop) can drive it. Controlled with \`/mcp [start|stop|status|auto on|off]\`.
+
+- Local JSON-RPC server (axum) on \`127.0.0.1:4123\`, guarded by a random token in the URL.
+- 17 tools: list/create/update/delete nodes, folders and edges; link and create files; read files (text and binary); create SVG nodes.
+- Notes tools: \`get_note_content\` returns the full block document as markdown (not just the summary preview); \`set_note_content\` / \`append_to_note\` write markdown that becomes real blocks, live-synced to any open editor and to peers.
+- Every agent mutation goes through the same store as the UI, so ownership, undo, autosave and P2P sync stay intact.
+- The token persists in the \`.steel\` file so the connection URL is stable across restarts; \`auto on\` starts the server on file open.
+
+## Android / Mobile Support
+
+- Bottom mobile toolbar (create, sketch, search, link, zoom, menu) with safe-area insets.
+- Native \`tauri-plugin-weboverlay\` for overlaid webviews on Android — web nodes work like on desktop, immune to X-Frame-Options.
+- Pinch-to-zoom with smooth handoff to pan; touch-friendly drag for folders/nodes; long-press context menu.
+- IME-aware \`/\` and \`@\` detection so Android's composition-based keyboards still open the block menus.
+
+## Export Overhaul (PDF / Markdown / TXT)
+
+- Nodes with block content now export the real document — images, tables, headings, lists, code and text styles — instead of just the plain-text preview.
+- PDF: local images inlined as base64, bordered tables, code with background, sketches embedded as real SVG.
+- Steel-specific blocks translate on export: code snippet → code block with file contents, mentions → \`@name\`, file/3D references → descriptive text.
+
+## Headless Canvas Server
+
+\`steel-canvas-server\`: an always-on Weld peer that hosts a \`.steel\` canvas in a P2P room from the command line and keeps it saved to disk — the canvas stays live and up to date even with no desktop client open. Packageable as a standalone \`.exe\` (no Node install required on the host machine). Join it from desktop with \`/weld join <id>\`.
+
+## Testing & CI
+
+- Vitest suite: 48 → 80 tests covering Notes' folder tree, XSS sanitization, geometry, subgraphs, the notes document (against a real in-memory Y.Doc), export helpers, full \`.steel\` save/load round-trips (current + legacy formats), \`.steel\` compaction, CLI command parsing, and the markdown↔blocks round trip behind the MCP notes tools.
+- GitHub Actions CI runs type-check + tests + build on every push and PR.
+
+## Smaller Changes
+
+- \`.steel\` saves now serialize a compacted copy of the Yjs document (CRDT history stripped, content unchanged) for a smaller file — skipped while a Weld session is attached to avoid duplicating content on peer re-sync.
+- DOMPurify sanitization for remote SVG/HTML; \`.steel\` load validation for corrupt transforms/tags; \`crypto.randomUUID()\` for all generated ids.
+- WCAG AA accessibility pass: keyboard canvas navigation, focus traps, ARIA labels, \`prefers-reduced-motion\` support.
+- Perf: Yjs map observers replace full-document hashing, so editing a note no longer touches the graph render pipeline.
+`;
+
 const buildHelpText = (): string => {
-    const cmdSection = HELP_COMMANDS.map(c => `**${c.name}** ${c.args}\n${c.description}`).join('\n\n---\n\n');
+    const visible = isMobile() ? HELP_COMMANDS.filter(c => !c.desktopOnly) : HELP_COMMANDS;
+    const cmdSection = visible.map(c => `**${c.name}** ${c.args}\n${c.description}`).join('\n\n---\n\n');
     return `# Steel Command Reference
 
 ${cmdSection}
@@ -165,6 +226,7 @@ export const dispatchCommand = async (input: string) => {
                 break;
             }
             case '/term': {
+                if (isMobile()) throw new Error('Desktop-only command');
                 // /term [name] [x] [y]
                 const name = sanitizeName(parts[1] || 'Console');
                 const x = parseFloat(parts[2] || '0');
@@ -221,6 +283,11 @@ export const dispatchCommand = async (input: string) => {
                 store.showSuccess('New canvas created');
                 break;
             }
+            case '/menu': {
+                const { closeCanvasToMenu } = await import('./canvasLibrary');
+                await closeCanvasToMenu();
+                break;
+            }
             case '/autosave': {
                 // /autosave [seconds] — 0 to disable
                 if (parts.length < 2) throw new Error('Usage: /autosave [seconds] (0 = off)');
@@ -254,10 +321,71 @@ export const dispatchCommand = async (input: string) => {
                     store.showSuccess('Weld disconnected');
                 } else if (subCommand === 'test') {
                     const report = await testWeldConnectivity();
-                    // Show each line as a notification (showError acts as toast)
-                    store.showError(report);
+                    // Un toast de 3s no da tiempo a leer un informe multilínea — nodo readonly
+                    const t = store.transform;
+                    const cx = (window.innerWidth / 2 - t.x) / t.scale;
+                    const cy = (window.innerHeight / 2 - t.y) / t.scale;
+                    store.addNode({
+                        id: crypto.randomUUID(),
+                        name: 'Weld Diagnostics',
+                        type: 'md',
+                        x: cx, y: cy,
+                        isReadonly: true,
+                        color: 'cyan',
+                        summary: `# Weld Connectivity Test\n\n\`\`\`\n${report}\n\`\`\`\n\n*${new Date().toLocaleString()}*`
+                    });
+                    store.showSuccess('Diagnostics report created on canvas');
                 } else {
                     throw new Error(`Unknown weld subcommand: ${subCommand}`);
+                }
+                break;
+            }
+            case '/mcp': {
+                if (isMobile()) throw new Error('Desktop-only command');
+                // /mcp [start|stop|status|auto on|off]
+                const sub = (parts[1] || 'start').toLowerCase();
+                if (sub === 'start') {
+                    // Reuse the persisted token (if any) so the URL stays stable.
+                    const info = await invoke<{ url: string; port: number; token: string; running: boolean }>('start_mcp_server', { token: store.mcpToken });
+                    store.setMcpToken(info.token);
+                    // Drop the connection details onto the canvas so the URL+token can be copied.
+                    const t = store.transform;
+                    const cx = (window.innerWidth / 2 - t.x) / t.scale;
+                    const cy = (window.innerHeight / 2 - t.y) / t.scale;
+                    store.addNode({
+                        id: crypto.randomUUID(),
+                        name: 'MCP Server',
+                        type: 'md',
+                        x: cx, y: cy,
+                        isReadonly: true,
+                        color: 'green',
+                        summary: `# Steel MCP Server\n\nThis canvas is now exposed as an MCP server (localhost only).\n\n**Endpoint URL**\n\n\`${info.url}\`\n\n## Connect from Claude Code\n\n\`\`\`\nclaude mcp add --transport http steel ${info.url}\n\`\`\`\n\nThe agent can list/create/update nodes, create folders, link & create files, read files, and create SVG nodes.\n\nUse \`/mcp auto on\` to auto-start on file open. Stop with \`/mcp stop\`.`,
+                    });
+                    store.showSuccess(`MCP server running on port ${info.port}`);
+                } else if (sub === 'stop') {
+                    await invoke('stop_mcp_server');
+                    store.showSuccess('MCP server stopped');
+                } else if (sub === 'status') {
+                    const info = await invoke<{ url: string; port: number; running: boolean }>('mcp_status');
+                    const auto = store.mcpAutoStart ? 'ON' : 'OFF';
+                    if (info.running) store.showSuccess(`MCP running: ${info.url} (auto-start ${auto})`);
+                    else store.showSuccess(`MCP stopped (auto-start ${auto})`);
+                } else if (sub === 'auto') {
+                    const val = parts[2]?.toLowerCase();
+                    if (val !== 'on' && val !== 'off') throw new Error('Usage: /mcp auto [on|off]');
+                    store.setMcpAutoStart(val === 'on');
+                    if (val === 'on') {
+                        // Ensure the server is running and a stable token exists, then persist.
+                        const info = await invoke<{ url: string; port: number; token: string }>('start_mcp_server', { token: store.mcpToken });
+                        store.setMcpToken(info.token);
+                        await saveStateToFile();
+                        store.showSuccess(`MCP auto-start ON (persisted). URL: ${info.url}`);
+                    } else {
+                        await saveStateToFile();
+                        store.showSuccess('MCP auto-start OFF (persisted)');
+                    }
+                } else {
+                    throw new Error('Usage: /mcp [start|stop|status|auto on|off]');
                 }
                 break;
             }
@@ -284,6 +412,7 @@ export const dispatchCommand = async (input: string) => {
                 break;
             }
             case '/update': {
+                if (isMobile()) throw new Error('Desktop-only command');
                 if (!store.licenseKey) {
                     throw new Error('You must register a valid license key (/register <key>) to use the official updater.');
                 }
@@ -302,6 +431,8 @@ export const dispatchCommand = async (input: string) => {
                 }
                 store.showSuccess('Checking for updates...');
                 try {
+                    // Import dinámico: plugin-updater no existe en móvil
+                    const { check } = await import('@tauri-apps/plugin-updater');
                     const update = await check();
                     if (update) {
                         store.showSuccess(`Found update ${update.version}. Downloading...`);
@@ -350,7 +481,7 @@ export const dispatchCommand = async (input: string) => {
                 } else {
                     // Create readonly help node on canvas
                     addNode({
-                        id: String(Date.now()),
+                        id: crypto.randomUUID(),
                         name: 'Commands Guide',
                         type: 'md',
                         summary: helpText,
@@ -359,6 +490,36 @@ export const dispatchCommand = async (input: string) => {
                         color: 'blue'
                     });
                     store.showSuccess('Help guide created on canvas');
+                }
+                break;
+            }
+            case '/changelog': {
+                const { transform, addNode } = store;
+                const px = transform ? (transform.x * -1 + window.innerWidth / 2) / transform.scale : 0;
+                const py = transform ? (transform.y * -1 + window.innerHeight / 2) / transform.scale : 0;
+
+                const format = parts[1]?.toLowerCase();
+                if (format === 'pdf' || format === 'md' || format === 'txt') {
+                    const changelogNode = {
+                        id: crypto.randomUUID(),
+                        name: "What's New",
+                        type: 'md',
+                        summary: CHANGELOG_TEXT,
+                        x: px, y: py
+                    };
+                    await exportNodes([changelogNode], format as 'pdf' | 'md' | 'txt');
+                    store.showSuccess(`Changelog exported as .${format}`);
+                } else {
+                    addNode({
+                        id: crypto.randomUUID(),
+                        name: "What's New",
+                        type: 'md',
+                        summary: CHANGELOG_TEXT,
+                        x: px, y: py,
+                        isReadonly: true,
+                        color: 'emerald'
+                    });
+                    store.showSuccess("What's New guide created on canvas");
                 }
                 break;
             }
@@ -381,6 +542,18 @@ export const dispatchCommand = async (input: string) => {
                 if (val !== 'on' && val !== 'off') throw new Error('Usage: /grid [on|off]');
                 store.setGridSnap(val === 'on');
                 store.showSuccess(`Grid snap ${val}`);
+                break;
+            }
+            case '/view': {
+                // /view [note|graph|toggle] — 'notes' and 'canvas' accepted as aliases
+                const val = parts[1]?.toLowerCase() || 'toggle';
+                let mode: 'graph' | 'notes';
+                if (val === 'note' || val === 'notes' || val === 'notion') mode = 'notes';
+                else if (val === 'graph' || val === 'canvas') mode = 'graph';
+                else if (val === 'toggle') mode = store.canvasViewMode === 'notes' ? 'graph' : 'notes';
+                else throw new Error('Usage: /view [note|graph|toggle]');
+                store.setCanvasViewMode(mode);
+                store.showSuccess(`View: ${mode === 'notes' ? 'note pages' : 'graph canvas'}`);
                 break;
             }
             case '/!hope': {

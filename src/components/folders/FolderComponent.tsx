@@ -53,10 +53,22 @@ export const FolderComponent: React.FC<FolderProps> = React.memo(({ folder }) =>
     const startPos = useRef({ x: 0, y: 0 });
     const startSize = useRef({ w: folder.w, h: folder.h });
 
-    // Store elements that are inside the folder(s) when dragging starts
-    const insideNodes = useRef<{ id: string, startX: number, startY: number }[]>([]);
-    const insideFolders = useRef<{ id: string, startX: number, startY: number }[]>([]);
+    // Store elements that are inside the folder(s) when dragging starts.
+    // ownerId = la carpeta seleccionada que los contiene (necesario para aplicar
+    // el delta de snap correcto con multi-selección)
+    const insideNodes = useRef<{ id: string, startX: number, startY: number, ownerId: string }[]>([]);
+    const insideFolders = useRef<{ id: string, startX: number, startY: number, ownerId: string }[]>([]);
     const startFolderMap = useRef(new Map<string, { x: number, y: number }>());
+
+    // Long-press (touch) → context menu de la carpeta
+    const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const longPressStart = useRef({ x: 0, y: 0 });
+    const cancelLongPress = () => {
+        if (longPressTimer.current) {
+            clearTimeout(longPressTimer.current);
+            longPressTimer.current = null;
+        }
+    };
 
     const handleResizeStart = (e: React.PointerEvent) => {
         e.stopPropagation();
@@ -106,6 +118,18 @@ export const FolderComponent: React.FC<FolderProps> = React.memo(({ folder }) =>
     const handleDragStart = (e: React.PointerEvent) => {
         e.stopPropagation();
 
+        if (e.pointerType === 'touch') {
+            longPressStart.current = { x: e.clientX, y: e.clientY };
+            const cx = e.clientX;
+            const cy = e.clientY;
+            cancelLongPress();
+            longPressTimer.current = setTimeout(() => {
+                longPressTimer.current = null;
+                setIsDragging(false);
+                useStore.getState().setContextMenu({ x: cx, y: cy, type: 'folder', targetId: folder.id });
+            }, 500);
+        }
+
         let currentlySelected = [...selectedFolderIds];
         if (e.shiftKey || e.ctrlKey) {
             if (currentlySelected.includes(folder.id)) {
@@ -133,7 +157,7 @@ export const FolderComponent: React.FC<FolderProps> = React.memo(({ folder }) =>
         activeFolders.forEach(f => {
             currentNodes.forEach(n => {
                 if (n.x >= f.x && n.x <= f.x + f.w && n.y >= f.y && n.y <= f.y + f.h) {
-                    innerNodes.set(n.id, { id: n.id, startX: n.x, startY: n.y });
+                    innerNodes.set(n.id, { id: n.id, startX: n.x, startY: n.y, ownerId: f.id });
                 }
             });
             currentFolders.forEach(childF => {
@@ -141,7 +165,7 @@ export const FolderComponent: React.FC<FolderProps> = React.memo(({ folder }) =>
                     childF.x >= f.x && childF.x + childF.w <= f.x + f.w &&
                     childF.y >= f.y && childF.y + childF.h <= f.y + f.h) {
                     if (!innerFolders.has(childF.id) && !currentlySelected.includes(childF.id)) {
-                        innerFolders.set(childF.id, { id: childF.id, startX: childF.x, startY: childF.y });
+                        innerFolders.set(childF.id, { id: childF.id, startX: childF.x, startY: childF.y, ownerId: f.id });
                     }
                 }
             });
@@ -154,14 +178,14 @@ export const FolderComponent: React.FC<FolderProps> = React.memo(({ folder }) =>
         (e.target as Element).setPointerCapture(e.pointerId);
     };
 
-    const handleDragMove = (e: React.PointerEvent) => {
-        if (!isDragging) return;
-        e.stopPropagation();
+    // Coalescer pointermoves en un solo setState por frame (ratones de 1000Hz
+    // disparan varios moves por frame y cada setState re-renderiza todo el grafo)
+    const dragRafId = useRef<number | null>(null);
+    const pendingDelta = useRef({ dx: 0, dy: 0 });
 
-        const currentTransform = useStore.getState().transform;
-        const dx = (e.clientX - startPos.current.x) / currentTransform.scale;
-        const dy = (e.clientY - startPos.current.y) / currentTransform.scale;
-
+    const applyDragDelta = () => {
+        dragRafId.current = null;
+        const { dx, dy } = pendingDelta.current;
         useStore.setState((state) => {
             const newFolders = state.folders.map(f => {
                 if (startFolderMap.current.has(f.id)) {
@@ -187,11 +211,37 @@ export const FolderComponent: React.FC<FolderProps> = React.memo(({ folder }) =>
         });
     };
 
+    const handleDragMove = (e: React.PointerEvent) => {
+        if (longPressTimer.current && e.pointerType === 'touch') {
+            const ldx = e.clientX - longPressStart.current.x;
+            const ldy = e.clientY - longPressStart.current.y;
+            if (ldx * ldx + ldy * ldy > 100) cancelLongPress();
+        }
+
+        if (!isDragging) return;
+        e.stopPropagation();
+
+        const currentTransform = useStore.getState().transform;
+        pendingDelta.current = {
+            dx: (e.clientX - startPos.current.x) / currentTransform.scale,
+            dy: (e.clientY - startPos.current.y) / currentTransform.scale
+        };
+        if (dragRafId.current === null) {
+            dragRafId.current = requestAnimationFrame(applyDragDelta);
+        }
+    };
+
     const handleDragEnd = (e: React.PointerEvent) => {
+        cancelLongPress();
         if (!isDragging) return;
         e.stopPropagation();
         setIsDragging(false);
         (e.target as Element).releasePointerCapture(e.pointerId);
+        // Aplicar el último delta pendiente antes de hacer commit
+        if (dragRafId.current !== null) {
+            cancelAnimationFrame(dragRafId.current);
+            applyDragDelta();
+        }
 
         const currentState = useStore.getState();
         const snap = currentState.gridSnap;
@@ -208,22 +258,27 @@ export const FolderComponent: React.FC<FolderProps> = React.memo(({ folder }) =>
                     snapDeltas.set(f.id, { dx: snappedX - f.x, dy: snappedY - f.y });
                 }
             }
-            // Apply snap deltas to Zustand so the final DOM state is correct before Yjs commit
+            // Apply snap deltas to Zustand so the final DOM state is correct before Yjs commit.
+            // Cada elemento interior recibe el delta de SU carpeta propietaria (no el de la
+            // primera del map) — con multi-selección los deltas pueden diferir.
             useStore.setState((state) => ({
                 folders: state.folders.map(f => {
                     if (snapDeltas.has(f.id)) {
                         const d = snapDeltas.get(f.id)!;
                         return { ...f, x: f.x + d.dx, y: f.y + d.dy };
                     }
+                    const innerF = insideFolders.current.find(inf => inf.id === f.id);
+                    if (innerF) {
+                        const d = snapDeltas.get(innerF.ownerId);
+                        if (d) return { ...f, x: f.x + d.dx, y: f.y + d.dy };
+                    }
                     return f;
                 }),
                 nodes: state.nodes.map(n => {
                     const innerN = insideNodes.current.find(inn => inn.id === n.id);
                     if (innerN) {
-                        // Apply the delta of the folder that owns this node (first match)
-                        for (const [, d] of snapDeltas) {
-                            return { ...n, x: n.x + d.dx, y: n.y + d.dy };
-                        }
+                        const d = snapDeltas.get(innerN.ownerId);
+                        if (d) return { ...n, x: n.x + d.dx, y: n.y + d.dy };
                     }
                     return n;
                 })
@@ -278,6 +333,55 @@ export const FolderComponent: React.FC<FolderProps> = React.memo(({ folder }) =>
             type: 'folder',
             targetId: folder.id
         });
+    };
+
+    // Mueve la carpeta y su contenido (nodos + subcarpetas) — usado por las flechas del teclado
+    const moveFolderBy = (dx: number, dy: number) => {
+        const state = useStore.getState();
+        const f = state.folders.find(fl => fl.id === folder.id);
+        if (!f) return;
+        const innerNodeIds = state.nodes
+            .filter(n => n.x >= f.x && n.x <= f.x + f.w && n.y >= f.y && n.y <= f.y + f.h)
+            .map(n => n.id);
+        const innerFolderIds = state.folders
+            .filter(cf => cf.id !== f.id &&
+                cf.x >= f.x && cf.x + cf.w <= f.x + f.w &&
+                cf.y >= f.y && cf.y + cf.h <= f.y + f.h)
+            .map(cf => cf.id);
+
+        updateFolderPos(f.id, f.x + dx, f.y + dy);
+        innerFolderIds.forEach(id => {
+            const cf = state.folders.find(fl => fl.id === id)!;
+            updateFolderPos(id, cf.x + dx, cf.y + dy);
+        });
+        innerNodeIds.forEach(id => {
+            const n = state.nodes.find(nd => nd.id === id)!;
+            state.moveNode(id, n.x + dx, n.y + dy);
+        });
+    };
+
+    const handleHeaderKeyDown = (e: React.KeyboardEvent) => {
+        if (isRenamingHeader) return;
+        if (e.key === 'Enter' || e.key === 'F2') {
+            e.preventDefault();
+            setRenameValue(folder.name);
+            setIsRenamingHeader(true);
+            setTimeout(() => {
+                renameInputRef.current?.focus();
+                renameInputRef.current?.select();
+            }, 0);
+            return;
+        }
+        const ARROWS: Record<string, [number, number]> = {
+            ArrowUp: [0, -GRID_SIZE], ArrowDown: [0, GRID_SIZE],
+            ArrowLeft: [-GRID_SIZE, 0], ArrowRight: [GRID_SIZE, 0]
+        };
+        const delta = ARROWS[e.key];
+        if (delta) {
+            e.preventDefault();
+            e.stopPropagation();
+            moveFolderBy(delta[0], delta[1]);
+        }
     };
 
     const isSelected = selectedFolderIds.includes(folder.id);
@@ -438,7 +542,17 @@ export const FolderComponent: React.FC<FolderProps> = React.memo(({ folder }) =>
             })()}
             {/* Folder Header / Drag Handle */}
             <div
-                className={`absolute top-0 left-0 -mt-7 h-7 px-3 flex items-center justify-center font-bold text-sm select-none cursor-grab active:cursor-grabbing pointer-events-auto rounded-t-lg shadow-sm border-2 ${!folder.color ? (isSelected ? 'bg-blue-600 text-white border-blue-500' : theme === 'dark' ? 'bg-neutral-800 text-neutral-300 border-neutral-700' : 'bg-white text-neutral-600 border-neutral-200') : ''}`}
+                tabIndex={0}
+                role="button"
+                aria-label={`Folder ${folder.name || 'Unnamed'}`}
+                onFocus={() => {
+                    // Estado fresco: el pointerdown (shift+click) puede haber cambiado ya la selección
+                    if (!useStore.getState().selectedFolderIds.includes(folder.id)) {
+                        setSelectedFolderIds([folder.id]);
+                    }
+                }}
+                onKeyDown={handleHeaderKeyDown}
+                className={`absolute top-0 left-0 -mt-7 h-7 px-3 flex items-center justify-center font-bold text-sm select-none cursor-grab active:cursor-grabbing pointer-events-auto rounded-t-lg shadow-sm border-2 outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60 ${!folder.color ? (isSelected ? 'bg-blue-600 text-white border-blue-500' : theme === 'dark' ? 'bg-neutral-800 text-neutral-300 border-neutral-700' : 'bg-white text-neutral-600 border-neutral-200') : ''}`}
                 style={getHeaderStyle()}
                 onPointerDown={handleDragStart}
                 onPointerMove={handleDragMove}
@@ -461,6 +575,7 @@ export const FolderComponent: React.FC<FolderProps> = React.memo(({ folder }) =>
                         onBlur={commitRename}
                         onClick={e => e.stopPropagation()}
                         onPointerDown={e => e.stopPropagation()}
+                        aria-label="Rename folder"
                         className="bg-transparent outline-none text-center font-bold text-sm w-full min-w-[60px] border-b border-current"
                         style={{ cursor: 'text' }}
                     />

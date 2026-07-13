@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useStore } from '../../store/useStore';
+import { useShallow } from 'zustand/react/shallow';
 import { dispatchCommand } from '../../lib/commandDispatcher';
+import { isMobile } from '../../lib/platform';
 import { Terminal } from 'lucide-react';
 
 const AVAILABLE_COMMANDS = [
@@ -16,6 +18,7 @@ const AVAILABLE_COMMANDS = [
     { name: '/term', description: 'Create a fully native terminal node', args: '[name] [x] [y]' },
     { name: '/sketch', description: 'Create a sketch (drawing) node', args: '[name] [x] [y]' },
     { name: '/weld', description: 'Connect directly to a P2P Multiplayer Swarm', args: '[start|cut|join|test] [id?]' },
+    { name: '/mcp', description: 'Expose this canvas as an MCP server for an AI agent', args: '[start|stop|status|auto on|off]' },
     { name: '/anim', description: 'Toggle edge animations globally', args: '[on|off]' },
     { name: '/autosave', description: 'Set autosave interval (0 = off)', args: '[seconds]' },
     { name: '/config', description: 'Configure system settings (eg: weld url)', args: '[module] [value]' },
@@ -24,10 +27,14 @@ const AVAILABLE_COMMANDS = [
     { name: '/autoupdate', description: 'Toggle automatic update checks on startup', args: '[on|off]' },
     { name: '/tag', description: 'Filter canvas by tag (reset to clear)', args: '[tagname|reset]' },
     { name: '/grid', description: 'Toggle grid snapping for node movement', args: '[on|off]' },
+    { name: '/view', description: 'Switch between graph canvas and note-style pages', args: '[note|graph|toggle]' },
     { name: '/help', description: 'Show all available commands', args: '' },
+    { name: '/changelog', description: "Show what's new since the last release", args: '' },
 ];
 
 export const CliBar = () => {
+    // Selector con useShallow — useStore() a pelo re-renderizaba la barra (siempre
+    // montada) en cada frame de pan/zoom y en cualquier cambio del store
     const {
         currentInput,
         setCurrentInput,
@@ -35,7 +42,14 @@ export const CliBar = () => {
         historyIndex,
         setHistoryIndex,
         cliToast
-    } = useStore();
+    } = useStore(useShallow(state => ({
+        currentInput: state.currentInput,
+        setCurrentInput: state.setCurrentInput,
+        history: state.history,
+        historyIndex: state.historyIndex,
+        setHistoryIndex: state.setHistoryIndex,
+        cliToast: state.cliToast
+    })));
 
     const inputRef = useRef<HTMLInputElement>(null);
     const [suggestions, setSuggestions] = useState<typeof AVAILABLE_COMMANDS>([]);
@@ -59,6 +73,33 @@ export const CliBar = () => {
         document.addEventListener('keydown', handleGlobalKeyDown);
         return () => document.removeEventListener('keydown', handleGlobalKeyDown);
     }, [setCurrentInput]);
+
+    // MobileToolbar dispara este evento para enfocar la CLI
+    useEffect(() => {
+        const onFocusCli = () => {
+            inputRef.current?.focus();
+            setCurrentInput('/');
+            setShowHelp(false);
+        };
+        window.addEventListener('steel:focus-cli', onFocusCli);
+        return () => window.removeEventListener('steel:focus-cli', onFocusCli);
+    }, [setCurrentInput]);
+
+    // Teclado virtual: visualViewport encoge cuando el teclado abre — mantener barra visible
+    const [kbOffset, setKbOffset] = useState(0);
+    useEffect(() => {
+        const vv = window.visualViewport;
+        if (!vv) return;
+        const onResize = () => {
+            setKbOffset(Math.max(0, window.innerHeight - vv.height - vv.offsetTop));
+        };
+        vv.addEventListener('resize', onResize);
+        vv.addEventListener('scroll', onResize);
+        return () => {
+            vv.removeEventListener('resize', onResize);
+            vv.removeEventListener('scroll', onResize);
+        };
+    }, []);
 
     // Update suggestions based on input
     useEffect(() => {
@@ -145,8 +186,16 @@ export const CliBar = () => {
         }
     };
 
+    const mobile = isMobile();
+    const raised = kbOffset > 0;
+    // In Notes mode the bar stays fully visible (no peek-on-hover collapse)
+    const notesMode = useStore((s) => s.canvasViewMode) === 'notes';
     return (
-        <div className="absolute bottom-0 left-1/2 -translate-x-1/2 w-[600px] max-w-[90vw] z-50 flex flex-col-reverse gap-2 translate-y-[40px] hover:-translate-y-8 focus-within:-translate-y-8 transition-transform duration-300 group cursor-pointer lg:cursor-default">
+        <div
+            className={`absolute left-1/2 -translate-x-1/2 w-[600px] max-w-[90vw] z-50 flex flex-col-reverse gap-2 transition-transform duration-300 group cursor-pointer lg:cursor-default ${raised || (notesMode && !mobile) ? '' : mobile ? '' : 'translate-y-[40px] hover:-translate-y-8 focus-within:-translate-y-8'}`}
+            // En móvil la barra queda sobre el MobileToolbar (48px + safe area) y sube con el teclado
+            style={{ bottom: raised ? kbOffset : mobile ? 'calc(48px + env(safe-area-inset-bottom, 0px))' : 0 }}
+        >
             {/* Hitbox extender to prevent jitter when cursor is near the edge */}
             <div className="absolute top-full left-0 w-full h-12 bg-transparent" />
             {/* Main Bar */}
@@ -159,15 +208,20 @@ export const CliBar = () => {
                     onChange={(e) => setCurrentInput(e.target.value)}
                     onKeyDown={handleKeyDown}
                     placeholder="Type '/' to start a command..."
-                    className="flex-grow bg-transparent text-black outline-none placeholder-neutral-400 text-base sm:text-lg font-mono w-full"
+                    aria-label="Command input"
+                    aria-keyshortcuts="/"
+                    className="flex-grow bg-transparent text-black outline-none placeholder-neutral-500 text-base sm:text-lg font-mono w-full"
                     autoComplete="off"
                     spellCheck="false"
                 />
             </div>
 
-            {/* Toast Message (success/error) */}
+            {/* Toast Message (success/error) — aria-live para lectores de pantalla */}
             {cliToast && (
-                <div className={`border-2 px-4 py-2 text-sm font-bold ${cliToast.type === 'success'
+                <div
+                    role={cliToast.type === 'error' ? 'alert' : 'status'}
+                    aria-live={cliToast.type === 'error' ? 'assertive' : 'polite'}
+                    className={`border-2 px-4 py-2 text-sm font-bold ${cliToast.type === 'success'
                     ? 'bg-emerald-50 border-emerald-500 text-emerald-700 shadow-[4px_4px_0px_0px_rgba(16,185,129,0.2)]'
                     : 'bg-red-50 border-red-500 text-red-700 shadow-[4px_4px_0px_0px_rgba(239,68,68,0.2)]'
                 }`}>

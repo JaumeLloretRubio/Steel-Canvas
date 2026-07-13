@@ -1,11 +1,30 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { useStore } from '../../store/useStore';
+import { isMobile } from '../../lib/platform';
 
 interface NativeWebviewProps {
     id: string;
     url: string;
 }
+
+// Desktop: child webviews de Tauri (comandos en lib.rs). Android: plugin
+// weboverlay (WebView nativa superpuesta). Mismos args en CSS px.
+const wvCreate = (args: { label: string; url: string; x: number; y: number; width: number; height: number }) =>
+    isMobile() ? invoke('plugin:weboverlay|create', args) : invoke('create_webview', args);
+const wvResize = (args: { label: string; x: number; y: number; width: number; height: number }) =>
+    isMobile() ? invoke('plugin:weboverlay|resize', args) : invoke('resize_webview', args);
+const wvDestroy = (args: { label: string }) =>
+    isMobile() ? invoke('plugin:weboverlay|destroy', args) : invoke('destroy_webview', args);
+const wvNavigate = (args: { label: string; url: string }) =>
+    isMobile() ? invoke('plugin:weboverlay|navigate', args) : invoke('navigate_webview', args);
+
+/**
+ * Destruye la webview nativa de un nodo (si existe). Usado al cerrar/cambiar
+ * de canvas para que las webviews minimizadas no queden vivas fuera de pantalla.
+ */
+export const destroyNodeWebview = (nodeId: string) =>
+    wvDestroy({ label: `web-${nodeId}` }).catch(() => { /* puede no existir */ });
 
 export const NativeWebview: React.FC<NativeWebviewProps> = ({ id, url }) => {
     const containerRef = useRef<HTMLDivElement>(null);
@@ -30,9 +49,9 @@ export const NativeWebview: React.FC<NativeWebviewProps> = ({ id, url }) => {
                 lastRect = { x: rect.x, y: rect.y, w: rect.width, h: rect.height };
 
                 if (rect.width <= 10 || rect.height <= 10) {
-                    invoke('resize_webview', { label, x: -10000, y: -10000, width: 0, height: 0 }).catch(console.error);
+                    wvResize({ label, x: -10000, y: -10000, width: 0, height: 0 }).catch(console.error);
                 } else {
-                    invoke('resize_webview', {
+                    wvResize({
                         label,
                         x: rect.x,
                         y: rect.y,
@@ -59,13 +78,13 @@ export const NativeWebview: React.FC<NativeWebviewProps> = ({ id, url }) => {
             if (isMinimized) {
                 wasMinimized.current = true;
                 isCreated.current = true;
-                invoke('resize_webview', {
+                wvResize({
                     label, x: rect.x, y: rect.y, width: rect.width, height: rect.height
                 }).catch(console.error);
                 startPolling();
             } else {
                 try {
-                    await invoke('create_webview', {
+                    await wvCreate({
                         label, url, x: rect.x, y: rect.y, width: rect.width, height: rect.height
                     });
                     if (!isMounted) return;
@@ -85,16 +104,16 @@ export const NativeWebview: React.FC<NativeWebviewProps> = ({ id, url }) => {
             isCreated.current = false;
             const isMinimized = useStore.getState().minimizedWebviews.includes(id);
             if (isMinimized) {
-                invoke('resize_webview', { label, x: -10000, y: -10000, width: 0, height: 0 }).catch(console.error);
+                wvResize({ label, x: -10000, y: -10000, width: 0, height: 0 }).catch(console.error);
             } else {
-                invoke('destroy_webview', { label }).catch(console.error);
+                wvDestroy({ label }).catch(console.error);
             }
         };
     }, []);
 
     useEffect(() => {
         if (isCreated.current && !wasMinimized.current) {
-            invoke('navigate_webview', { label, url }).catch(console.error);
+            wvNavigate({ label, url }).catch(console.error);
         }
         wasMinimized.current = false;
     }, [url, label]);

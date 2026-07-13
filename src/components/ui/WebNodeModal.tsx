@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useStore } from '../../store/useStore';
 import { useShallow } from 'zustand/react/shallow';
+import { useFocusTrap } from '../../hooks/useFocusTrap';
 import { Globe } from 'lucide-react';
 
 export const WebNodeModal = () => {
@@ -13,6 +14,7 @@ export const WebNodeModal = () => {
 
     const [url, setUrl] = useState('');
     const inputRef = useRef<HTMLInputElement>(null);
+    const dialogRef = useFocusTrap<HTMLDivElement>(!!webNodeModal, () => setWebNodeModal(null));
 
     useEffect(() => {
         if (webNodeModal) {
@@ -46,7 +48,7 @@ export const WebNodeModal = () => {
         try {
             const hostname = new URL(finalUrl).hostname;
             addNode({
-                id: String(Date.now()),
+                id: crypto.randomUUID(),
                 name: hostname || 'Web',
                 type: 'web',
                 filePath: finalUrl,
@@ -58,7 +60,7 @@ export const WebNodeModal = () => {
         } catch (error) {
             // Invalid URL fallback
             addNode({
-                id: String(Date.now()),
+                id: crypto.randomUUID(),
                 name: 'Web',
                 type: 'web',
                 filePath: finalUrl,
@@ -77,7 +79,12 @@ export const WebNodeModal = () => {
             onContextMenu={e => e.preventDefault()}
         >
             <div
-                className={`w-[400px] rounded-xl shadow-2xl p-6 border ${theme === 'dark'
+                ref={dialogRef}
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="web-node-modal-title"
+                tabIndex={-1}
+                className={`w-[400px] rounded-xl shadow-2xl p-6 border outline-none ${theme === 'dark'
                         ? 'bg-[#1a1a1a] border-neutral-800 text-neutral-200'
                         : 'bg-white border-neutral-200 text-neutral-800'
                     }`}
@@ -85,7 +92,7 @@ export const WebNodeModal = () => {
             >
                 <div className="flex items-center gap-3 mb-6">
                     <Globe className={`w-6 h-6 ${theme === 'dark' ? 'text-blue-400' : 'text-blue-500'}`} />
-                    <h2 className="text-lg font-bold">New Web Node</h2>
+                    <h2 id="web-node-modal-title" className="text-lg font-bold">New Web Node</h2>
                 </div>
 
                 <form onSubmit={handleSubmit}>
@@ -100,8 +107,8 @@ export const WebNodeModal = () => {
                             onChange={(e) => setUrl(e.target.value)}
                             placeholder="https://"
                             className={`w-full px-4 py-2 font-mono text-sm rounded-lg border focus:ring-2 focus:outline-none transition-all ${theme === 'dark'
-                                    ? 'bg-[#0f0f0f] border-neutral-700 focus:border-blue-500 focus:ring-blue-500/20 text-white placeholder-neutral-600'
-                                    : 'bg-neutral-50 border-neutral-300 focus:border-blue-500 focus:ring-blue-500/20 text-black placeholder-neutral-400'
+                                    ? 'bg-[#0f0f0f] border-neutral-700 focus:border-blue-500 focus:ring-blue-500/20 text-white placeholder-neutral-500'
+                                    : 'bg-neutral-50 border-neutral-300 focus:border-blue-500 focus:ring-blue-500/20 text-black placeholder-neutral-500'
                                 }`}
                             onKeyDown={e => {
                                 if (e.key === 'Escape') handleClose();
